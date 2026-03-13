@@ -439,7 +439,7 @@ export default function LedgerPage() {
       success: {
         className: 'text-green-600 border-green-300',
         icon: <CheckCircle2 className="w-2 h-2 mr-1" />,
-        label: 'Đã TT',
+        label: record.rpaKiotVietCode || 'Đã TT',
       },
       failed: {
         className: 'text-red-600 border-red-300',

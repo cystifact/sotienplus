@@ -58,6 +58,7 @@ export interface CashRecord {
   rpaOriginalCustomerName?: string;
   rpaNeedsKiotVietCorrection?: boolean;
   rpaKiotVietCorrected?: boolean;
+  rpaKiotVietCode?: string;
   createdBy: string;
   createdByName: string;
   createdAt: FirebaseFirestore.Timestamp;
