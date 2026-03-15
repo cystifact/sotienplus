@@ -200,6 +200,98 @@ export async function syncCustomers(): Promise<{ synced: number; total: number }
   return { synced: customers.length, total: customers.length };
 }
 
+/**
+ * Lấy tất cả phiếu thu (cashflow) trong KiotViet theo ngày.
+ * Trả về mảng entries thô từ API, dùng cho batch matching.
+ */
+export async function fetchCashflowEntries(
+  date: string
+): Promise<any[]> {
+  const config = await getKiotVietConfig();
+  const token = await getToken(config);
+
+  const params = new URLSearchParams({
+    isReceipt: 'true',
+    startDate: `${date}T00:00:00`,
+    endDate: `${date}T23:59:59`,
+    status: '0',
+    pageSize: '100',
+  });
+
+  const response = await fetch(`${KIOTVIET_API_URL}/cashflow?${params}`, {
+    method: 'GET',
+    headers: {
+      Retailer: config.retailerCode,
+      Authorization: `Bearer ${token}`,
+    },
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(`KiotViet cashflow API error (${response.status}): ${errorText.slice(0, 200)}`);
+  }
+
+  const data = await response.json();
+  return data.data || [];
+}
+
+/**
+ * Xác minh phiếu thu trong KiotViet Sổ Quỹ (cashflow API).
+ * Dùng cho "Xuất bán" — kế toán đã bấm nhận tiền trực tiếp trên KiotViet,
+ * ta chỉ cần scan lại để lấy mã phiếu thu.
+ */
+export async function verifyCashflow(
+  customerName: string,
+  amount: number,
+  date: string
+): Promise<{ verified: boolean; cashflowCode: string | null; message: string }> {
+  try {
+    const config = await getKiotVietConfig();
+    const token = await getToken(config);
+
+    const params = new URLSearchParams({
+      isReceipt: 'true',
+      partnerName: customerName,
+      startDate: `${date}T00:00:00`,
+      endDate: `${date}T23:59:59`,
+      status: '0',
+      pageSize: '50',
+    });
+
+    const response = await fetch(`${KIOTVIET_API_URL}/cashflow?${params}`, {
+      method: 'GET',
+      headers: {
+        Retailer: config.retailerCode,
+        Authorization: `Bearer ${token}`,
+      },
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      return { verified: false, cashflowCode: null, message: `API error (${response.status}): ${errorText.slice(0, 200)}` };
+    }
+
+    const data = await response.json();
+    const entries: any[] = data.data || [];
+
+    // Tìm phiếu thu khớp amount (sai số ±1 VND)
+    for (const entry of entries) {
+      const entryAmount = entry.amount ?? 0;
+      if (Math.abs(entryAmount - amount) <= 1) {
+        return {
+          verified: true,
+          cashflowCode: entry.code ?? null,
+          message: `Khớp: ${entry.partnerName} - ${entryAmount} (phiếu ${entry.code ?? '?'})`,
+        };
+      }
+    }
+
+    return { verified: false, cashflowCode: null, message: `Không tìm thấy phiếu thu ${amount} cho "${customerName}" ngày ${date}. Tìm thấy ${entries.length} phiếu.` };
+  } catch (error) {
+    return { verified: false, cashflowCode: null, message: `Lỗi verify: ${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+
 export async function testConnection(): Promise<{ success: boolean; error?: string }> {
   try {
     const config = await getKiotVietConfig();

@@ -5,6 +5,7 @@ import { TRPCError } from '@trpc/server';
 import { FieldValue } from 'firebase-admin/firestore';
 import { hasPermission } from '../lib/permission-utils';
 import { enforcePeriodLock } from '../lib/period-lock';
+import { verifyCashflow, fetchCashflowEntries } from '../services/kiotviet.service';
 
 // Customer codes that should skip RPA (e.g. internal/transfer accounts)
 const RPA_SKIP_CODE_PREFIXES = ['XB'];
@@ -13,6 +14,50 @@ function shouldSkipRpa(customerCode?: string | null): boolean {
   if (!customerCode) return true;
   const upper = customerCode.toUpperCase();
   return RPA_SKIP_CODE_PREFIXES.some((prefix) => upper.startsWith(prefix));
+}
+
+/** Check if record should auto-mark as "Thực nhận" */
+function shouldAutoCheckActualReceived(collectorName: string, customerName: string): boolean {
+  return (
+    collectorName.trim().toLowerCase() === 'chuyển khoản' ||
+    customerName.trim() === 'Xuất bán'
+  );
+}
+
+/** Check if customer is exactly "Xuất bán" (not "Xuất bán 1", etc.) */
+function isXuatBanExact(customerName: string): boolean {
+  return customerName.trim() === 'Xuất bán';
+}
+
+/**
+ * Fire-and-forget: verify cashflow for "Xuất bán" records.
+ * Kế toán đã bấm nhận tiền trên KiotViet → scan sổ quỹ lấy mã phiếu thu.
+ */
+function verifyCashflowForRecords(
+  db: FirebaseFirestore.Firestore,
+  records: Array<{ id: string; customerName: string; amount: number; date: string }>
+) {
+  const xuatBanRecords = records.filter((r) => isXuatBanExact(r.customerName));
+  if (xuatBanRecords.length === 0) return;
+
+  // Run async without blocking the response
+  Promise.allSettled(
+    xuatBanRecords.map(async (record) => {
+      try {
+        const result = await verifyCashflow(record.customerName, record.amount, record.date);
+        if (result.verified && result.cashflowCode) {
+          await db.collection('cash_records').doc(record.id).update({
+            rpaStatus: 'success',
+            rpaKiotVietCode: result.cashflowCode,
+            checkKiotVietEntered: true,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        console.error(`[verifyCashflow] Error for record ${record.id}:`, err);
+      }
+    })
+  ).catch(() => { /* swallow */ });
 }
 
 /** Get today's date in Vietnam timezone (server-side, timezone-safe) */
@@ -106,7 +151,7 @@ export const cashRecordsRouter = router({
         collectorId: input.collectorId,
         collectorName: input.collectorName,
         notes: input.notes || null,
-        checkActualReceived: input.collectorName.trim().toLowerCase() === 'chuyển khoản',
+        checkActualReceived: shouldAutoCheckActualReceived(input.collectorName, input.customerName),
         checkKiotVietEntered: false,
         isActive: true,
         rpaStatus: !shouldSkipRpa(input.customerCode) ? 'pending' : null,
@@ -126,6 +171,11 @@ export const cashRecordsRouter = router({
         updatedAt: now,
         updatedBy: null,
       });
+
+      // Scan sổ quỹ KiotViet cho "Xuất bán" (fire-and-forget)
+      verifyCashflowForRecords(db, [
+        { id: docRef.id, customerName: input.customerName, amount: input.amount, date: input.date },
+      ]);
 
       return { id: docRef.id };
     }),
@@ -186,6 +236,8 @@ export const cashRecordsRouter = router({
         chunks.push(input.records.slice(i, i + 500));
       }
 
+      const createdRecordsMeta: Array<{ id: string; customerName: string; amount: number; date: string }> = [];
+
       for (const chunk of chunks) {
         const batch = db.batch();
         for (const record of chunk) {
@@ -199,7 +251,7 @@ export const cashRecordsRouter = router({
             collectorId: input.collectorId,
             collectorName: input.collectorName,
             notes: record.notes || null,
-            checkActualReceived: input.collectorName.trim().toLowerCase() === 'chuyển khoản',
+            checkActualReceived: shouldAutoCheckActualReceived(input.collectorName, record.customerName),
             checkKiotVietEntered: false,
             isActive: true,
             rpaStatus: !shouldSkipRpa(record.customerCode) ? 'pending' : null,
@@ -220,9 +272,13 @@ export const cashRecordsRouter = router({
             updatedBy: null,
           });
           createdIds.push(docRef.id);
+          createdRecordsMeta.push({ id: docRef.id, customerName: record.customerName, amount: record.amount, date: input.date });
         }
         await batch.commit();
       }
+
+      // Scan sổ quỹ KiotViet cho "Xuất bán" (fire-and-forget)
+      verifyCashflowForRecords(db, createdRecordsMeta);
 
       return {
         ids: createdIds,
@@ -798,5 +854,164 @@ export const cashRecordsRouter = router({
 
       await docRef.update(updateData);
       return { success: true };
+    }),
+
+  /**
+   * Scan sổ quỹ KiotViet cho tất cả record chưa có mã phiếu thu.
+   * Tìm phiếu thu trong KiotViet cashflow API theo tên KH + số tiền + ngày.
+   */
+  scanCashflow: protectedProcedure
+    .use(requirePermission('ledger', 'rpa_sync'))
+    .input(
+      z.object({
+        date: z.string().optional(),
+        startDate: z.string().optional(),
+        endDate: z.string().optional(),
+      })
+    )
+    .mutation(async ({ input }) => {
+      const db = getAdminDb();
+
+      let query: FirebaseFirestore.Query = db.collection('cash_records');
+
+      if (input.date) {
+        query = query.where('date', '==', input.date);
+      } else if (input.startDate && input.endDate) {
+        query = query.where('date', '>=', input.startDate).where('date', '<=', input.endDate);
+      } else {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'Cần chọn ngày hoặc khoảng ngày' });
+      }
+
+      const snapshot = await query.get();
+      const candidates = snapshot.docs
+        .filter((doc) => {
+          const d = doc.data();
+          if (d.isActive === false) return false;
+          if (d.rpaKiotVietCode) return false; // Already has code
+          if (d.rpaStatus === 'success') return false;
+          return true;
+        })
+        .map((doc) => ({
+          id: doc.id,
+          customerName: doc.data().customerName as string,
+          customerCode: (doc.data().customerCode as string) || '',
+          amount: doc.data().amount as number,
+          date: doc.data().date as string,
+        }));
+
+      if (candidates.length === 0) {
+        return { scanned: 0, verified: 0, results: [] as Array<{ id: string; customerName: string; amount: number; verified: boolean; cashflowCode: string | null }> };
+      }
+
+      // Group by date to batch cashflow API calls efficiently
+      const byDate = new Map<string, typeof candidates>();
+      for (const r of candidates) {
+        const arr = byDate.get(r.date) || [];
+        arr.push(r);
+        byDate.set(r.date, arr);
+      }
+
+      type ScanResult = { id: string; customerName: string; amount: number; verified: boolean; cashflowCode: string | null };
+      type KvDuplicate = { date: string; partnerName: string; amount: number; codes: string[] };
+      const results: ScanResult[] = [];
+      const kvDuplicates: KvDuplicate[] = [];
+      let verifiedCount = 0;
+
+      for (const [date, dateRecords] of byDate) {
+        // Fetch ALL cashflow entries for this date to match multiple customers
+        try {
+          const entries = await fetchCashflowEntries(date);
+
+          // Detect KiotViet duplicates: group entries by partnerName+amount
+          const entryGroups = new Map<string, { indices: number[]; partnerName: string; amount: number }>();
+          for (let i = 0; i < entries.length; i++) {
+            const e = entries[i];
+            const key = `${((e.partnerName as string) || '').trim().toLowerCase()}|${e.amount ?? 0}`;
+            const group = entryGroups.get(key) || { indices: [], partnerName: e.partnerName || '', amount: e.amount ?? 0 };
+            group.indices.push(i);
+            entryGroups.set(key, group);
+          }
+          for (const group of entryGroups.values()) {
+            if (group.indices.length > 1) {
+              kvDuplicates.push({
+                date,
+                partnerName: group.partnerName,
+                amount: group.amount,
+                codes: group.indices.map((i) => entries[i].code || '?'),
+              });
+            }
+          }
+
+          // Track which cashflow entries have been used to avoid double-matching
+          const usedEntryIndices = new Set<number>();
+
+          for (const record of dateRecords) {
+            let matched = false;
+
+            for (let i = 0; i < entries.length; i++) {
+              if (usedEntryIndices.has(i)) continue;
+              const entry = entries[i];
+              const entryAmount = entry.amount ?? 0;
+              const entryPartner = ((entry.partnerName as string) || '').trim().toLowerCase();
+              const recordName = record.customerName.trim().toLowerCase();
+
+              // Match by amount (±1 VND) AND partner name contains/matches
+              if (Math.abs(entryAmount - record.amount) <= 1 && entryPartner.includes(recordName)) {
+                usedEntryIndices.add(i);
+                results.push({ id: record.id, customerName: record.customerName, amount: record.amount, verified: true, cashflowCode: entry.code ?? null });
+
+                if (entry.code) {
+                  await db.collection('cash_records').doc(record.id).update({
+                    rpaStatus: 'success',
+                    rpaKiotVietCode: entry.code,
+                    checkKiotVietEntered: true,
+                    updatedAt: FieldValue.serverTimestamp(),
+                  });
+                  verifiedCount++;
+                }
+                matched = true;
+                break;
+              }
+            }
+
+            if (!matched) {
+              // Retry: match by amount only (name might differ between our system and KiotViet)
+              for (let i = 0; i < entries.length; i++) {
+                if (usedEntryIndices.has(i)) continue;
+                const entry = entries[i];
+                const entryAmount = entry.amount ?? 0;
+
+                if (Math.abs(entryAmount - record.amount) <= 1) {
+                  usedEntryIndices.add(i);
+                  results.push({ id: record.id, customerName: record.customerName, amount: record.amount, verified: true, cashflowCode: entry.code ?? null });
+
+                  if (entry.code) {
+                    await db.collection('cash_records').doc(record.id).update({
+                      rpaStatus: 'success',
+                      rpaKiotVietCode: entry.code,
+                      checkKiotVietEntered: true,
+                      updatedAt: FieldValue.serverTimestamp(),
+                    });
+                    verifiedCount++;
+                  }
+                  matched = true;
+                  break;
+                }
+              }
+            }
+
+            if (!matched) {
+              results.push({ id: record.id, customerName: record.customerName, amount: record.amount, verified: false, cashflowCode: null });
+            }
+          }
+        } catch (err) {
+          console.error(`[scanCashflow] Error for date ${date}:`, err);
+          for (const record of dateRecords) {
+            results.push({ id: record.id, customerName: record.customerName, amount: record.amount, verified: false, cashflowCode: null });
+          }
+        }
+      }
+
+      return { scanned: candidates.length, verified: verifiedCount, results, kvDuplicates };
     }),
 });

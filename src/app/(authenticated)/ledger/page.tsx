@@ -48,6 +48,7 @@ import {
   Pencil,
   Trash2,
   Lock,
+  Search,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { RecordForm } from '@/components/cash-ledger/record-form';
@@ -112,6 +113,7 @@ export default function LedgerPage() {
     enabled: !!dateRange.from && !!dateRange.to,
     placeholderData: (previousData) => previousData,
     refetchOnMount: true,
+    refetchOnWindowFocus: true,
     staleTime: 0,
     refetchInterval: (query) => {
       const data = query.state.data as any[] | undefined;
@@ -306,6 +308,27 @@ export default function LedgerPage() {
     onError: (err) => toast.error(err.message),
   });
 
+  const scanCashflowMutation = trpc.cashRecords.scanCashflow.useMutation({
+    onSuccess: (data) => {
+      utils.cashRecords.list.invalidate();
+      if (data.scanned === 0) {
+        toast.info('Tất cả bản ghi đã có mã phiếu thu');
+      } else {
+        toast.success(`Đã scan ${data.scanned} bản ghi, tìm thấy ${data.verified} mã phiếu thu KiotViet`);
+      }
+      // Warn about KiotViet duplicates
+      if (data.kvDuplicates && data.kvDuplicates.length > 0) {
+        const dupeMessages = data.kvDuplicates.map(
+          (d: any) => `• ${d.partnerName} - ${formatNumber(d.amount)} (${d.codes.join(', ')})`
+        ).join('\n');
+        toast.warning(`Phát hiện ${data.kvDuplicates.length} phiếu thu trùng trong KiotViet:\n${dupeMessages}`, {
+          duration: 15000,
+        });
+      }
+    },
+    onError: (err) => toast.error(err.message),
+  });
+
   const handleEdit = (record: any) => {
     if (record.rpaStatus === 'success') {
       setRpaEditWarningRecord(record);
@@ -332,7 +355,7 @@ export default function LedgerPage() {
       'Người tạo': r.createdByName,
       'Ghi chú': r.notes || '',
       'Thực nhận': r.checkActualReceived ? '✓' : '',
-      KiotViet: (r.checkKiotVietEntered || r.rpaStatus === 'success') ? '✓' : '',
+      KiotViet: (r.checkKiotVietEntered || r.rpaStatus === 'success') ? (r.rpaKiotVietCode || '✓') : '',
     }));
 
     const ws = xlsxUtils.json_to_sheet(data);
@@ -390,8 +413,14 @@ export default function LedgerPage() {
   const recordsSummary = useMemo(() => {
     if (!records || (records as any[]).length === 0) return null;
     const arr = records as any[];
+    const totalAmount = arr.reduce((sum, r) => sum + (r.amount || 0), 0);
+    const transferAmount = arr
+      .filter((r) => (r.collectorName || '').trim().toLowerCase() === 'chuyển khoản')
+      .reduce((sum, r) => sum + (r.amount || 0), 0);
     return {
-      totalAmount: arr.reduce((sum, r) => sum + (r.amount || 0), 0),
+      totalAmount,
+      transferAmount,
+      cashAmount: totalAmount - transferAmount,
       totalRecords: arr.length,
       checkActualCount: arr.filter((r) => r.checkActualReceived).length,
       checkKiotVietCount: arr.filter((r) => r.checkKiotVietEntered || r.rpaStatus === 'success').length,
@@ -647,6 +676,28 @@ export default function LedgerPage() {
                   <span className="sm:hidden">Sync</span>
                 </Button>
               )}
+              {canRpaSync && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    const params = isSingleDay
+                      ? { date: dateRange.from }
+                      : { startDate: dateRange.from, endDate: dateRange.to };
+                    scanCashflowMutation.mutate(params);
+                  }}
+                  disabled={scanCashflowMutation.isPending}
+                  title="Scan sổ quỹ KiotViet tìm mã phiếu thu cho các bản ghi chưa có mã"
+                >
+                  {scanCashflowMutation.isPending ? (
+                    <Loader2 className="w-4 h-4 mr-1 animate-spin" />
+                  ) : (
+                    <Search className="w-4 h-4 mr-1" />
+                  )}
+                  <span className="hidden sm:inline">Scan sổ quỹ</span>
+                  <span className="sm:hidden">Scan</span>
+                </Button>
+              )}
               {canExport && (
                 <Button variant="outline" size="sm" onClick={handleExportExcel}>
                   <Download className="w-4 h-4 mr-1" />
@@ -701,12 +752,28 @@ export default function LedgerPage() {
               <CardContent className="py-3 px-4">
                 <div className="flex flex-wrap items-center gap-4 text-sm">
                   {canViewTotal && (
-                    <div>
-                      <span className="text-muted-foreground">Tổng: </span>
-                      <span className="font-bold text-lg text-primary">
-                        {formatCurrency(recordsSummary.totalAmount)}
-                      </span>
-                    </div>
+                    <>
+                      <div>
+                        <span className="text-muted-foreground">Tổng: </span>
+                        <span className="font-bold text-lg text-primary">
+                          {formatCurrency(recordsSummary.totalAmount)}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-3 text-xs">
+                        <span>
+                          <span className="text-muted-foreground">CK: </span>
+                          <span className="font-semibold text-blue-600">
+                            {formatCurrency(recordsSummary.transferAmount)}
+                          </span>
+                        </span>
+                        <span>
+                          <span className="text-muted-foreground">TM: </span>
+                          <span className="font-semibold text-emerald-600">
+                            {formatCurrency(recordsSummary.cashAmount)}
+                          </span>
+                        </span>
+                      </div>
+                    </>
                   )}
                   {nearDuplicateMap.size > 0 && (
                     <Badge
