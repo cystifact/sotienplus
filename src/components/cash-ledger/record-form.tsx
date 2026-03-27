@@ -17,6 +17,7 @@ import { AlertTriangle, Loader2, Plus, Trash2 } from 'lucide-react';
 import { formatCurrency, formatNumber } from '@/lib/utils';
 import { useRecordForm } from './use-record-form';
 import { BatchRow } from './batch-row';
+import { useScrollOnFocus } from '@/hooks/use-scroll-into-view';
 
 interface RecordFormProps {
   open: boolean;
@@ -56,6 +57,8 @@ export function RecordForm({
     handleClose,
   } = useRecordForm({ editRecord, defaultDate, open, onOpenChange, canEdit });
 
+  const scrollRef = useScrollOnFocus<HTMLDivElement>();
+
   const handleUpdate = useCallback(
     (rowId: string, field: 'customerName' | 'amount' | 'notes', value: string | number) => {
       dispatch({ type: 'UPDATE_ROW', rowId, field, value });
@@ -88,9 +91,23 @@ export function RecordForm({
     dispatch({ type: 'ADD_ROW' });
   }, [dispatch]);
 
+  const handleFormKeyDown = useCallback(
+    (e: React.KeyboardEvent) => {
+      if (e.key !== 'Enter' || isEditMode) return;
+      // Allow Enter inside buttons (e.g. submit button)
+      const target = e.target as HTMLElement;
+      if (target.tagName === 'BUTTON') return;
+      e.preventDefault();
+      if (state.rows.length < MAX_ROWS) {
+        handleAddRow();
+      }
+    },
+    [isEditMode, state.rows.length, handleAddRow]
+  );
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl max-h-[90vh] overflow-hidden flex flex-col w-[calc(100%-1rem)] sm:w-full rounded-lg p-0" onOpenAutoFocus={(e) => e.preventDefault()}>
+      <DialogContent className="max-w-2xl max-h-[calc(var(--visual-vh,100vh)-1rem)] sm:max-h-[90vh] overflow-hidden flex flex-col w-[calc(100%-1rem)] sm:w-full rounded-lg p-0" onOpenAutoFocus={(e) => e.preventDefault()}>
         {/* Header */}
         <DialogHeader className="px-4 pt-4 pb-0 sm:px-6 sm:pt-6">
           <div className="flex items-center justify-between">
@@ -109,7 +126,7 @@ export function RecordForm({
           </div>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit} className="flex flex-col flex-1 overflow-hidden">
+        <form onSubmit={handleSubmit} onKeyDown={handleFormKeyDown} className="flex flex-col flex-1 overflow-hidden">
           {/* KiotViet sync warning */}
           {editRecord?.rpaStatus === 'success' && isEditMode && !isViewOnly && (
             <div className="mx-4 mt-3 sm:mx-6">
@@ -173,7 +190,7 @@ export function RecordForm({
           <Separator />
 
           {/* Rows - scrollable */}
-          <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3 sm:px-6">
+          <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-3 space-y-3 sm:px-6">
             {state.rows.map((row, index) => (
               <BatchRow
                 key={row.id}

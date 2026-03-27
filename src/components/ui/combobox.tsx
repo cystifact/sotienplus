@@ -129,6 +129,7 @@ export const Combobox = React.forwardRef<HTMLInputElement, ComboboxProps>(
       }
     } else if (e.key === 'Enter') {
       e.preventDefault()
+      e.stopPropagation()
       if (isOpen && filteredOptions.length > 0) {
         handleSelect(filteredOptions[highlightedIndex])
       }

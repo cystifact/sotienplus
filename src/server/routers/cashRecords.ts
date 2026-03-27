@@ -29,6 +29,12 @@ function isXuatBanExact(customerName: string): boolean {
   return customerName.trim() === 'Xuất bán';
 }
 
+/** Check if customer is "Xuất bán" or "Xuất bán 1" — skip duplicate checks for these */
+function isXuatBanFamily(customerName: string): boolean {
+  const name = customerName.trim();
+  return name === 'Xuất bán' || name === 'Xuất bán 1';
+}
+
 /**
  * Fire-and-forget: verify cashflow for "Xuất bán" records.
  * Kế toán đã bấm nhận tiền trên KiotViet → scan sổ quỹ lấy mã phiếu thu.
@@ -109,6 +115,20 @@ export const cashRecordsRouter = router({
       const snapshot = await query.get();
       // Filter in application code — Firestore != excludes docs missing the field
       const activeDocs = snapshot.docs.filter((doc) => doc.data().isActive !== false);
+      // Stable sort: within same createdAt, use sortOrder to preserve batch input order
+      activeDocs.sort((a, b) => {
+        const aData = a.data();
+        const bData = b.data();
+        // Primary: date desc (already sorted by Firestore)
+        // Secondary: createdAt desc (already sorted by Firestore)
+        // Tertiary: sortOrder asc (for batch records with same createdAt)
+        const aTime = aData.createdAt?.toMillis?.() ?? 0;
+        const bTime = bData.createdAt?.toMillis?.() ?? 0;
+        if (aTime !== bTime) return bTime - aTime;
+        const aOrder = aData.sortOrder ?? 0;
+        const bOrder = bData.sortOrder ?? 0;
+        return aOrder - bOrder;
+      });
       const limited = activeDocs.slice(0, input.limit || 1000);
 
       return limited.map((doc) => ({
@@ -152,7 +172,7 @@ export const cashRecordsRouter = router({
         collectorName: input.collectorName,
         notes: input.notes || null,
         checkActualReceived: shouldAutoCheckActualReceived(input.collectorName, input.customerName),
-        checkKiotVietEntered: false,
+        checkKiotVietEntered: isXuatBanExact(input.customerName),
         isActive: true,
         rpaStatus: !shouldSkipRpa(input.customerCode) ? 'pending' : null,
         rpaError: null,
@@ -238,6 +258,7 @@ export const cashRecordsRouter = router({
 
       const createdRecordsMeta: Array<{ id: string; customerName: string; amount: number; date: string }> = [];
 
+      let globalIndex = 0;
       for (const chunk of chunks) {
         const batch = db.batch();
         for (const record of chunk) {
@@ -252,7 +273,7 @@ export const cashRecordsRouter = router({
             collectorName: input.collectorName,
             notes: record.notes || null,
             checkActualReceived: shouldAutoCheckActualReceived(input.collectorName, record.customerName),
-            checkKiotVietEntered: false,
+            checkKiotVietEntered: isXuatBanExact(record.customerName),
             isActive: true,
             rpaStatus: !shouldSkipRpa(record.customerCode) ? 'pending' : null,
             rpaError: null,
@@ -265,6 +286,7 @@ export const cashRecordsRouter = router({
             rpaOriginalCustomerName: null,
             rpaNeedsKiotVietCorrection: false,
             rpaKiotVietCorrected: false,
+            sortOrder: globalIndex++,
             createdBy: ctx.userData!.id,
             createdByName: ctx.userData!.displayName,
             createdAt: now,
@@ -536,6 +558,11 @@ export const cashRecordsRouter = router({
       })
     )
     .query(async ({ input }) => {
+      // Skip duplicate check for Xuất bán / Xuất bán 1
+      if (isXuatBanFamily(input.customerName)) {
+        return { hasDuplicate: false, duplicates: [] };
+      }
+
       const db = getAdminDb();
       const query = db
         .collection('cash_records')
@@ -586,6 +613,17 @@ export const cashRecordsRouter = router({
       }));
 
       const results = input.entries.map((entry) => {
+        // Skip duplicate check for Xuất bán / Xuất bán 1
+        if (isXuatBanFamily(entry.customerName)) {
+          return {
+            customerName: entry.customerName,
+            amount: entry.amount,
+            hasDuplicate: false,
+            duplicates: [] as { id: string; collectorName: string; createdByName: string }[],
+            hasNearDuplicate: false,
+            nearDuplicates: [] as { id: string; collectorName: string; createdByName: string; amount: number }[],
+          };
+        }
         const duplicates = existingRecords.filter(
           (r) => r.customerName === entry.customerName && r.amount === entry.amount
         );
@@ -889,6 +927,8 @@ export const cashRecordsRouter = router({
           if (d.isActive === false) return false;
           if (d.rpaKiotVietCode) return false; // Already has code
           if (d.rpaStatus === 'success') return false;
+          const name = ((d.customerName as string) || '').trim();
+          if (name === 'Xuất bán' || name === 'Xuất bán 1') return false;
           return true;
         })
         .map((doc) => ({
@@ -927,7 +967,7 @@ export const cashRecordsRouter = router({
           for (let i = 0; i < entries.length; i++) {
             const e = entries[i];
             const key = `${((e.partnerName as string) || '').trim().toLowerCase()}|${e.amount ?? 0}`;
-            const group = entryGroups.get(key) || { indices: [], partnerName: e.partnerName || '', amount: e.amount ?? 0 };
+            const group = entryGroups.get(key) || { indices: [] as number[], partnerName: e.partnerName || '', amount: e.amount ?? 0 };
             group.indices.push(i);
             entryGroups.set(key, group);
           }
@@ -971,32 +1011,6 @@ export const cashRecordsRouter = router({
                 }
                 matched = true;
                 break;
-              }
-            }
-
-            if (!matched) {
-              // Retry: match by amount only (name might differ between our system and KiotViet)
-              for (let i = 0; i < entries.length; i++) {
-                if (usedEntryIndices.has(i)) continue;
-                const entry = entries[i];
-                const entryAmount = entry.amount ?? 0;
-
-                if (Math.abs(entryAmount - record.amount) <= 1) {
-                  usedEntryIndices.add(i);
-                  results.push({ id: record.id, customerName: record.customerName, amount: record.amount, verified: true, cashflowCode: entry.code ?? null });
-
-                  if (entry.code) {
-                    await db.collection('cash_records').doc(record.id).update({
-                      rpaStatus: 'success',
-                      rpaKiotVietCode: entry.code,
-                      checkKiotVietEntered: true,
-                      updatedAt: FieldValue.serverTimestamp(),
-                    });
-                    verifiedCount++;
-                  }
-                  matched = true;
-                  break;
-                }
               }
             }
 

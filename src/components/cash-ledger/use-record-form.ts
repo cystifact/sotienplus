@@ -1,6 +1,6 @@
 'use client';
 
-import { useReducer, useMemo, useCallback, useEffect } from 'react';
+import { useReducer, useMemo, useCallback, useEffect, useRef } from 'react';
 import { trpc } from '@/lib/trpc';
 import { toast } from 'sonner';
 import { getTodayISO } from '@/lib/utils';
@@ -228,6 +228,7 @@ export function useRecordForm({
 
   const isEditMode = !!editRecord;
   const isViewOnly = isEditMode && !canEdit;
+  const submittingRef = useRef(false);
 
   const utils = trpc.useUtils();
   const { data: customers } = trpc.customers.list.useQuery(undefined, {
@@ -246,6 +247,7 @@ export function useRecordForm({
       toast.success(`Đã thêm ${data.count} bản ghi thành công`);
       handleClose();
     },
+    onSettled: () => { submittingRef.current = false; },
     onError: (err) => toast.error(err.message),
   });
 
@@ -256,6 +258,7 @@ export function useRecordForm({
       toast.success('Cập nhật thành công');
       handleClose();
     },
+    onSettled: () => { submittingRef.current = false; },
     onError: (err) => toast.error(err.message),
   });
 
@@ -363,9 +366,13 @@ export function useRecordForm({
     async (e: React.FormEvent) => {
       e.preventDefault();
 
+      if (submittingRef.current) return;
+      submittingRef.current = true;
+
       // Validate shared fields
       if (!state.collectorId) {
         toast.error('Vui lòng chọn người nộp');
+        submittingRef.current = false;
         return;
       }
 
@@ -377,6 +384,7 @@ export function useRecordForm({
             type: 'SET_ROW_ERRORS',
             errors: [{ rowId: row.id, errors: { customer: 'Vui lòng chọn hoặc nhập tên khách hàng' } }],
           });
+          submittingRef.current = false;
           return;
         }
         if (!row.amount || row.amount <= 0) {
@@ -384,9 +392,11 @@ export function useRecordForm({
             type: 'SET_ROW_ERRORS',
             errors: [{ rowId: row.id, errors: { amount: 'Vui lòng nhập số tiền' } }],
           });
+          submittingRef.current = false;
           return;
         }
 
+        // submittingRef will be reset by onSettled
         updateMutation.mutate({
           id: editRecord.id,
           date: state.date,
@@ -408,6 +418,7 @@ export function useRecordForm({
 
       if (nonEmptyRows.length === 0) {
         toast.error('Vui lòng nhập ít nhất 1 bản ghi');
+        submittingRef.current = false;
         return;
       }
 
@@ -432,6 +443,7 @@ export function useRecordForm({
 
       if (hasErrors) {
         dispatch({ type: 'SET_ROW_ERRORS', errors: errorUpdates });
+        submittingRef.current = false;
         return;
       }
 
@@ -473,6 +485,7 @@ export function useRecordForm({
           });
 
           if (hasDuplicates || hasNearDuplicates) {
+            submittingRef.current = false;
             return;
           }
         } catch {
@@ -480,22 +493,25 @@ export function useRecordForm({
         }
       }
 
-      // Also check for duplicates within the batch itself
+      // Also check for duplicates within the batch itself (skip Xuất bán / Xuất bán 1)
+      const xuatBanNames = new Set(['xuất bán', 'xuất bán 1']);
       const seen = new Map<string, string>();
       for (const row of nonEmptyRows) {
-        const key = `${row.customerName.trim().toLowerCase()}|${row.amount}`;
-        if (seen.has(key) && !row.duplicateAcknowledged) {
+        const nameLower = row.customerName.trim().toLowerCase();
+        const key = `${nameLower}|${row.amount}`;
+        if (seen.has(key) && !row.duplicateAcknowledged && !xuatBanNames.has(nameLower)) {
           dispatch({
             type: 'SET_ROW_DUPLICATE',
             rowId: row.id,
             duplicates: [{ id: 'in-batch', collectorName: state.collectorName, createdByName: 'Trong cùng đợt nhập' }],
           });
+          submittingRef.current = false;
           return;
         }
         seen.set(key, row.id);
       }
 
-      // Submit
+      // Submit — submittingRef will be reset by onSettled
       bulkCreateMutation.mutate({
         date: state.date,
         collectorId: state.collectorId,

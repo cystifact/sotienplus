@@ -16,6 +16,7 @@ import { AlertTriangle, Loader2, Plus, Trash2 } from 'lucide-react';
 import { formatCurrency, formatNumber } from '@/lib/utils';
 import { useExpenseForm } from './use-expense-form';
 import { ExpenseBatchRow } from './expense-batch-row';
+import { useScrollOnFocus } from '@/hooks/use-scroll-into-view';
 
 interface ExpenseFormProps {
   open: boolean;
@@ -52,6 +53,8 @@ export function ExpenseForm({
     handleClose,
   } = useExpenseForm({ editRecord, defaultDate, open, onOpenChange, canEdit });
 
+  const scrollRef = useScrollOnFocus<HTMLDivElement>();
+
   const handleUpdate = useCallback(
     (rowId: string, field: 'expenseTypeName' | 'amount' | 'notes', value: string | number) => {
       dispatch({ type: 'UPDATE_ROW', rowId, field, value });
@@ -79,7 +82,7 @@ export function ExpenseForm({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl max-h-[90vh] overflow-hidden flex flex-col w-[calc(100%-1rem)] sm:w-full rounded-lg p-0" onOpenAutoFocus={(e) => e.preventDefault()}>
+      <DialogContent className="max-w-2xl max-h-[calc(var(--visual-vh,100vh)-1rem)] sm:max-h-[90vh] overflow-hidden flex flex-col w-[calc(100%-1rem)] sm:w-full rounded-lg p-0" onOpenAutoFocus={(e) => e.preventDefault()}>
         {/* Header */}
         <DialogHeader className="px-4 pt-4 pb-0 sm:px-6 sm:pt-6">
           <div className="flex items-center justify-between">
@@ -147,7 +150,7 @@ export function ExpenseForm({
           <Separator />
 
           {/* Rows - scrollable */}
-          <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3 sm:px-6">
+          <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-3 space-y-3 sm:px-6">
             {state.rows.map((row, index) => (
               <ExpenseBatchRow
                 key={row.id}

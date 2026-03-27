@@ -317,7 +317,7 @@ export default function LedgerPage() {
         toast.success(`Đã scan ${data.scanned} bản ghi, tìm thấy ${data.verified} mã phiếu thu KiotViet`);
       }
       // Warn about KiotViet duplicates
-      if (data.kvDuplicates && data.kvDuplicates.length > 0) {
+      if ('kvDuplicates' in data && data.kvDuplicates && data.kvDuplicates.length > 0) {
         const dupeMessages = data.kvDuplicates.map(
           (d: any) => `• ${d.partnerName} - ${formatNumber(d.amount)} (${d.codes.join(', ')})`
         ).join('\n');
