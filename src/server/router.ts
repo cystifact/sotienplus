@@ -6,6 +6,7 @@ import { cashRecordsRouter } from './routers/cashRecords';
 import { expenseTypesRouter } from './routers/expenseTypes';
 import { expenseRecordsRouter } from './routers/expenseRecords';
 import { settingsRouter } from './routers/settings';
+import { reportsRouter } from './routers/reports';
 
 export const appRouter = router({
   users: usersRouter,
@@ -15,6 +16,7 @@ export const appRouter = router({
   expenseTypes: expenseTypesRouter,
   expenseRecords: expenseRecordsRouter,
   settings: settingsRouter,
+  reports: reportsRouter,
 });
 
 export type AppRouter = typeof appRouter;

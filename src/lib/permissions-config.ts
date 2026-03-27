@@ -52,6 +52,10 @@ export const AVAILABLE_PERMISSIONS: Omit<Permission, 'granted'>[] = [
   { module: 'expenses', action: 'rpa_sync', label: 'Đồng bộ KiotViet (RPA)' },
   { module: 'expenses', action: 'date_filter', label: 'Đổi ngày / xem ngày khác' },
   { module: 'expenses', action: 'manage_types', label: 'Quản lý loại chi' },
+
+  // Báo Cáo
+  { module: 'reports', action: 'view', label: 'Xem báo cáo' },
+  { module: 'reports', action: 'import_kiotviet', label: 'Nhập dữ liệu từ KiotViet' },
 ];
 
 // Helper: create Permission[] with specific grants
@@ -72,6 +76,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     collectors: ['view', 'create', 'edit', 'delete'],
     users: ['view'],
     kiotviet: [],
+    reports: ['view'],
   }),
 
   staff: withGrants({
@@ -80,6 +85,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     collectors: ['view'],
     users: [],
     kiotviet: [],
+    reports: ['view'],
   }),
 };
 
@@ -90,6 +96,7 @@ export const MODULE_LABELS: Record<string, string> = {
   collectors: 'Người Nộp Tiền',
   users: 'Quản Lý Người Dùng',
   kiotviet: 'KiotViet',
+  reports: 'Báo Cáo',
 };
 
 // Get default permissions for a role

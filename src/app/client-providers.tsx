@@ -63,9 +63,42 @@ function useSyncServerSession(user: any) {
   }, [user]);
 }
 
+/**
+ * Tracks the visual viewport height (accounts for virtual keyboard on mobile)
+ * and sets a CSS custom property --visual-vh that dialogs/modals can use.
+ */
+function useVisualViewportHeight() {
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+
+    const update = () => {
+      document.documentElement.style.setProperty('--visual-vh', `${vv.height}px`);
+    };
+
+    update();
+    vv.addEventListener('resize', update);
+    return () => vv.removeEventListener('resize', update);
+  }, []);
+}
+
+function useHydrateSessionHint() {
+  useEffect(() => {
+    // Hydrate sessionHint from localStorage on client only (avoids SSR mismatch)
+    try {
+      const hint = localStorage.getItem('hasSession') === 'true';
+      if (hint) {
+        useAuthStore.setState({ sessionHint: true });
+      }
+    } catch {}
+  }, []);
+}
+
 function AuthProvider({ children }: { children: React.ReactNode }) {
   const setUser = useAuthStore((state) => state.setUser);
   const user = useAuthStore((state) => state.user);
+
+  useHydrateSessionHint();
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(
@@ -92,6 +125,7 @@ export default function ClientProviders({
   children: React.ReactNode;
 }) {
   const user = useAuthStore((state) => state.user);
+  useVisualViewportHeight();
 
   return (
     <AuthProvider>

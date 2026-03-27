@@ -17,6 +17,7 @@ import {
 import { Separator } from '@/components/ui/separator';
 import {
   BookOpen,
+  BarChart3,
   Settings,
   LogOut,
   MoreHorizontal,
@@ -44,6 +45,7 @@ export function Header() {
   const canViewExpenses = isLoading || hasPermission('expenses', 'view');
   const canViewUsers = isLoading || hasPermission('users', 'view');
   const canViewKiotViet = isLoading || hasAnyModulePermission('kiotviet');
+  const canViewReports = isLoading || hasPermission('reports', 'view');
 
   const handleLogout = async () => {
     setSessionHint(false);
@@ -93,6 +95,18 @@ export function Header() {
                   >
                     <BookOpen className="h-4 w-4 mr-2" />
                     Sổ chi
+                  </Button>
+                </Link>
+              )}
+              {canViewReports && (
+                <Link href="/reports">
+                  <Button
+                    variant={pathname.startsWith('/reports') ? 'secondary' : 'ghost'}
+                    size="sm"
+                    className={cn(pathname.startsWith('/reports') && 'bg-primary/10 text-primary')}
+                  >
+                    <BarChart3 className="h-4 w-4 mr-2" />
+                    Báo cáo
                   </Button>
                 </Link>
               )}
@@ -253,6 +267,15 @@ export function Header() {
               >
                 <RefreshCw className="h-4 w-4 text-muted-foreground" />
                 KiotViet
+              </button>
+            )}
+            {canViewReports && (
+              <button
+                onClick={() => handleDrawerLink('/reports')}
+                className="flex items-center gap-3 w-full px-4 py-2.5 text-sm hover:bg-accent transition-colors"
+              >
+                <BarChart3 className="h-4 w-4 text-muted-foreground" />
+                Báo cáo thu chi
               </button>
             )}
           </div>

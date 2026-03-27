@@ -34,7 +34,7 @@ interface AuthState {
 export const useAuthStore = create<AuthState>((set) => ({
   user: null,
   authChecked: false,
-  sessionHint: getSessionHint(),
+  sessionHint: false, // Start false for SSR consistency; hydrated in useEffect
   setUser: (user) => {
     set({ user, authChecked: true });
   },

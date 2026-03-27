@@ -292,6 +292,60 @@ export async function verifyCashflow(
   }
 }
 
+/**
+ * Fetch tất cả cashflow entries trong khoảng thời gian, có pagination.
+ * Dùng cho import dữ liệu lịch sử từ KiotViet.
+ */
+export async function fetchCashflowByDateRange(
+  startDate: string,  // 'YYYY-MM-DD'
+  endDate: string,     // 'YYYY-MM-DD'
+  isReceipt: boolean
+): Promise<any[]> {
+  const config = await getKiotVietConfig();
+  const token = await getToken(config);
+
+  const allEntries: any[] = [];
+  let currentItem = 0;
+  const pageSize = 100;
+  let hasMore = true;
+
+  while (hasMore) {
+    const params = new URLSearchParams({
+      isReceipt: String(isReceipt),
+      startDate: `${startDate}T00:00:00`,
+      endDate: `${endDate}T23:59:59`,
+      status: '0',
+      pageSize: String(pageSize),
+      currentItem: String(currentItem),
+    });
+
+    const response = await fetch(`${KIOTVIET_API_URL}/cashflow?${params}`, {
+      method: 'GET',
+      headers: {
+        Retailer: config.retailerCode,
+        Authorization: `Bearer ${token}`,
+      },
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      throw new Error(`KiotViet cashflow API error (${response.status}): ${errorText.slice(0, 200)}`);
+    }
+
+    const data = await response.json();
+    const entries = data.data || [];
+    allEntries.push(...entries);
+
+    hasMore = entries.length === pageSize;
+    currentItem += pageSize;
+
+    // Safety limit
+    if (currentItem > 50000) break;
+  }
+
+  return allEntries;
+}
+
 export async function testConnection(): Promise<{ success: boolean; error?: string }> {
   try {
     const config = await getKiotVietConfig();
