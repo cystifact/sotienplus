@@ -174,17 +174,19 @@ export function Header() {
             </Link>
           )}
 
-          {/* Cài đặt */}
-          <Link
-            href="/settings"
-            className={cn(
-              'flex flex-col items-center justify-center gap-0.5 text-[10px]',
-              pathname.startsWith('/settings') ? 'text-primary' : 'text-muted-foreground'
-            )}
-          >
-            <Settings className="h-5 w-5" />
-            Cài đặt
-          </Link>
+          {/* Báo cáo */}
+          {canViewReports && (
+            <Link
+              href="/reports"
+              className={cn(
+                'flex flex-col items-center justify-center gap-0.5 text-[10px]',
+                pathname.startsWith('/reports') ? 'text-primary' : 'text-muted-foreground'
+              )}
+            >
+              <BarChart3 className="h-5 w-5" />
+              Báo cáo
+            </Link>
+          )}
 
           {/* More → opens drawer */}
           <button
@@ -244,6 +246,13 @@ export function Header() {
             <p className="px-4 py-1.5 text-xs text-muted-foreground font-medium uppercase tracking-wider">
               Cài đặt
             </p>
+            <button
+              onClick={() => handleDrawerLink('/settings')}
+              className="flex items-center gap-3 w-full px-4 py-2.5 text-sm hover:bg-accent transition-colors"
+            >
+              <Settings className="h-4 w-4 text-muted-foreground" />
+              Cài đặt chung
+            </button>
             {canViewUsers && (
               <button
                 onClick={() => handleDrawerLink('/settings/users')}
@@ -267,15 +276,6 @@ export function Header() {
               >
                 <RefreshCw className="h-4 w-4 text-muted-foreground" />
                 KiotViet
-              </button>
-            )}
-            {canViewReports && (
-              <button
-                onClick={() => handleDrawerLink('/reports')}
-                className="flex items-center gap-3 w-full px-4 py-2.5 text-sm hover:bg-accent transition-colors"
-              >
-                <BarChart3 className="h-4 w-4 text-muted-foreground" />
-                Báo cáo thu chi
               </button>
             )}
           </div>

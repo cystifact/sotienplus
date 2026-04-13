@@ -310,6 +310,9 @@ export async function fetchCashflowByDateRange(
   let hasMore = true;
 
   while (hasMore) {
+    // Refresh token each page to avoid expiry during long pagination
+    const freshToken = await getToken(config);
+
     const params = new URLSearchParams({
       isReceipt: String(isReceipt),
       startDate: `${startDate}T00:00:00`,
@@ -323,13 +326,19 @@ export async function fetchCashflowByDateRange(
       method: 'GET',
       headers: {
         Retailer: config.retailerCode,
-        Authorization: `Bearer ${token}`,
+        Authorization: `Bearer ${freshToken}`,
       },
     });
 
     if (!response.ok) {
       const errorText = await response.text();
       throw new Error(`KiotViet cashflow API error (${response.status}): ${errorText.slice(0, 200)}`);
+    }
+
+    const contentType = response.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      const body = await response.text();
+      throw new Error(`KiotViet trả về không phải JSON (${contentType}): ${body.slice(0, 200)}`);
     }
 
     const data = await response.json();

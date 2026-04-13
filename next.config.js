@@ -11,6 +11,10 @@ const withPWA = require('next-pwa')({
   buildExcludes: [
     /\.js$/,
     /\.css$/,
+    /app-build-manifest\.json$/,
+    /build-manifest\.json$/,
+    /_buildManifest\.js$/,
+    /_ssgManifest\.js$/,
   ],
 
   runtimeCaching: [

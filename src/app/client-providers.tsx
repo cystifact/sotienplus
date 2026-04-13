@@ -82,6 +82,30 @@ function useVisualViewportHeight() {
   }, []);
 }
 
+/**
+ * Auto-reload when a new service worker activates after deploy.
+ * Prevents blank screen caused by stale SW serving old assets.
+ */
+function useServiceWorkerUpdate() {
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return;
+
+    navigator.serviceWorker.ready.then((registration) => {
+      registration.addEventListener('updatefound', () => {
+        const newWorker = registration.installing;
+        if (!newWorker) return;
+
+        newWorker.addEventListener('statechange', () => {
+          // New SW activated + there was a previous SW → reload to get fresh assets
+          if (newWorker.state === 'activated' && navigator.serviceWorker.controller) {
+            window.location.reload();
+          }
+        });
+      });
+    });
+  }, []);
+}
+
 function useHydrateSessionHint() {
   useEffect(() => {
     // Hydrate sessionHint from localStorage on client only (avoids SSR mismatch)
@@ -126,6 +150,7 @@ export default function ClientProviders({
 }) {
   const user = useAuthStore((state) => state.user);
   useVisualViewportHeight();
+  useServiceWorkerUpdate();
 
   return (
     <AuthProvider>

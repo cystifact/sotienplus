@@ -343,56 +343,6 @@ export function useExpenseForm({
         return;
       }
 
-      // Check duplicates (only for rows not yet acknowledged)
-      const rowsToCheck = nonEmptyRows.filter(
-        (r) => !r.duplicateAcknowledged
-      );
-
-      if (rowsToCheck.length > 0) {
-        try {
-          const dupResult = await utils.expenseRecords.checkDuplicateBatch.fetch({
-            date: state.date,
-            records: rowsToCheck.map((r) => ({
-              expenseTypeName: r.expenseTypeName.trim(),
-              amount: r.amount,
-            })),
-          });
-
-          let hasDuplicates = false;
-          dupResult.forEach((result, index) => {
-            if (result.isDuplicate) {
-              hasDuplicates = true;
-              dispatch({
-                type: 'SET_ROW_DUPLICATE',
-                rowId: rowsToCheck[index].id,
-                duplicates: [{ id: 'duplicate', createdByName: `${result.duplicateCount} bản ghi trùng` }],
-              });
-            }
-          });
-
-          if (hasDuplicates) {
-            return;
-          }
-        } catch {
-          // If duplicate check fails, proceed anyway
-        }
-      }
-
-      // Also check for duplicates within the batch itself
-      const seen = new Map<string, string>();
-      for (const row of nonEmptyRows) {
-        const key = `${row.expenseTypeName.trim().toLowerCase()}|${row.amount}`;
-        if (seen.has(key) && !row.duplicateAcknowledged) {
-          dispatch({
-            type: 'SET_ROW_DUPLICATE',
-            rowId: row.id,
-            duplicates: [{ id: 'in-batch', createdByName: 'Trong cùng đợt nhập' }],
-          });
-          return;
-        }
-        seen.set(key, row.id);
-      }
-
       // Submit
       bulkCreateMutation.mutate({
         date: state.date,
