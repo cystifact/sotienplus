@@ -96,9 +96,18 @@ function useServiceWorkerUpdate() {
         if (!newWorker) return;
 
         newWorker.addEventListener('statechange', () => {
-          // New SW activated + there was a previous SW → reload to get fresh assets
+          // New SW activated + there was a previous SW → reload to get fresh assets.
+          // Skip when the user is actively typing so mid-entry form data isn't lost;
+          // they'll get the new assets on the next natural navigation.
           if (newWorker.state === 'activated' && navigator.serviceWorker.controller) {
-            window.location.reload();
+            const active = document.activeElement as HTMLElement | null;
+            const tag = active?.tagName;
+            const isEditing =
+              tag === 'INPUT' ||
+              tag === 'TEXTAREA' ||
+              tag === 'SELECT' ||
+              active?.isContentEditable === true;
+            if (!isEditing) window.location.reload();
           }
         });
       });

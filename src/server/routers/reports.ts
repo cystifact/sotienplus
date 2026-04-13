@@ -8,6 +8,11 @@ import { fetchCashflowByDateRange } from '../services/kiotviet.service';
 const autoSyncLastRun = new Map<string, number>();
 const AUTO_SYNC_TTL_MS = 5 * 60 * 1000; // 5 minutes
 
+// Sentinel user for auto-sync attribution. The real creator is KiotViet, not the
+// viewer who happened to trigger the sync.
+const SYSTEM_USER_ID = 'kiotviet-auto-sync';
+const SYSTEM_USER_NAME = 'KiotViet Auto-Sync';
+
 export const reportsRouter = router({
   /**
    * Báo cáo thu chi theo tháng.
@@ -17,7 +22,7 @@ export const reportsRouter = router({
     .input(z.object({
       month: z.string().regex(/^\d{4}-\d{2}$/), // e.g. '2026-01'
     }))
-    .query(async ({ ctx, input }) => {
+    .query(async ({ input }) => {
       const db = getAdminDb();
       const startDate = `${input.month}-01`;
       // End of month: use next month's 00 day trick
@@ -25,10 +30,11 @@ export const reportsRouter = router({
       const lastDay = new Date(year, month, 0).getDate();
       const endDate = `${input.month}-${String(lastDay).padStart(2, '0')}`;
 
-      // Auto-sync KiotViet cashflow into Firestore so reports reflect phiếu created
-      // directly in KiotViet (e.g. "Chi Tiền Trả NCC"). Idempotent via dedup inside
-      // syncKiotVietRange; throttled so rapid re-renders don't spam the API.
-      await maybeAutoSyncKiotViet(db, startDate, endDate, ctx.userData!.id, ctx.userData!.displayName);
+      // Fire-and-forget KiotViet sync: returns current DB state immediately and
+      // lets the sync run in the background so the next load sees fresh data.
+      // Uses a system user for attribution (not the viewer). Errors are swallowed
+      // inside maybeAutoSyncKiotViet.
+      void maybeAutoSyncKiotViet(db, startDate, endDate, SYSTEM_USER_ID, SYSTEM_USER_NAME);
 
       // Query cash_records (income)
       const incomeSnap = await db.collection('cash_records')
@@ -118,15 +124,15 @@ export const reportsRouter = router({
       month: z.string().regex(/^\d{4}-\d{2}$/),
       category: z.string().optional(), // filter specific category
     }))
-    .query(async ({ ctx, input }) => {
+    .query(async ({ input }) => {
       const db = getAdminDb();
       const [year, month] = input.month.split('-').map(Number);
       const startDate = `${input.month}-01`;
       const lastDay = new Date(year, month, 0).getDate();
       const endDate = `${input.month}-${String(lastDay).padStart(2, '0')}`;
 
-      // Auto-sync KiotViet cashflow first so detail matches monthlySummary.
-      await maybeAutoSyncKiotViet(db, startDate, endDate, ctx.userData!.id, ctx.userData!.displayName);
+      // Fire-and-forget: don't block the query (see monthlySummary for rationale).
+      void maybeAutoSyncKiotViet(db, startDate, endDate, SYSTEM_USER_ID, SYSTEM_USER_NAME);
 
       const snap = await db.collection('expense_records')
         .where('date', '>=', startDate)
@@ -406,8 +412,31 @@ async function syncKiotVietRange(
       continue;
     }
 
-    // Code exists elsewhere (outside range) — skip to avoid duplicate insert.
-    if (globalKvCodes.has(code)) { skippedIncome++; continue; }
+    // Code exists in DB but the doc is OUTSIDE the current date range — typically
+    // the user moved the entry's date in KiotViet. Find the orphan doc by code
+    // and update it in place (including its date) instead of inserting a dup.
+    if (globalKvCodes.has(code)) {
+      const orphanSnap = await db.collection('cash_records')
+        .where('kiotVietCashflowCode', '==', code)
+        .limit(1)
+        .get();
+      if (!orphanSnap.empty) {
+        const orphanRef = orphanSnap.docs[0].ref;
+        incomeUpdates.push({
+          ref: orphanRef,
+          data: {
+            date: entryDate,
+            amount,
+            customerName: resolvedCustomer,
+            notes: entryNotes,
+            isActive: true,
+            updatedAt: now,
+          },
+        });
+        continue;
+      }
+      // Code in set but no doc found (shouldn't happen) — fall through to insert.
+    }
 
     // Fingerprint dedup against manually entered records.
     const fp = `${entryDate}|${amount}|${customerName.trim().toLowerCase()}`;
@@ -484,7 +513,29 @@ async function syncKiotVietRange(
       continue;
     }
 
-    if (globalKvCodes.has(code)) { skippedExpenses++; continue; }
+    // Out-of-range orphan: KV entry's date was moved. Update in place.
+    if (globalKvCodes.has(code)) {
+      const orphanSnap = await db.collection('expense_records')
+        .where('kiotVietCashflowCode', '==', code)
+        .limit(1)
+        .get();
+      if (!orphanSnap.empty) {
+        const orphanRef = orphanSnap.docs[0].ref;
+        expenseUpdates.push({
+          ref: orphanRef,
+          data: {
+            date: entryDate,
+            amount,
+            expenseTypeName: typeName,
+            notes: entryNotes,
+            isActive: true,
+            updatedAt: now,
+          },
+        });
+        newExpenseTypes.add(typeName);
+        continue;
+      }
+    }
 
     const fp = `${entryDate}|${amount}|${notesLower}`;
     if (existingExpenseFingerprints.has(fp)) { skippedExpenses++; continue; }
