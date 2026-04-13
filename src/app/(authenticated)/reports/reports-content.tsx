@@ -61,13 +61,18 @@ function buildYearOptions() {
 const monthOptions = buildMonthOptions();
 const yearOptions = buildYearOptions();
 
-/** Format large numbers compactly for mobile: 9.012.091 → 9,01tr */
+/** Format large numbers compactly for mobile: 9.161.440.344 → 9,16tỷ, 233.128.447 → 233,1tr */
 function formatCompact(value: number): string {
-  if (Math.abs(value) >= 1_000_000) {
-    return (value / 1_000_000).toFixed(2).replace('.', ',') + 'tr';
+  const abs = Math.abs(value);
+  const sign = value < 0 ? '-' : '';
+  if (abs >= 1_000_000_000) {
+    return sign + (abs / 1_000_000_000).toFixed(2).replace('.', ',') + 'tỷ';
   }
-  if (Math.abs(value) >= 1_000) {
-    return (value / 1_000).toFixed(0) + 'k';
+  if (abs >= 1_000_000) {
+    return sign + (abs / 1_000_000).toFixed(1).replace('.', ',') + 'tr';
+  }
+  if (abs >= 1_000) {
+    return sign + (abs / 1_000).toFixed(0) + 'k';
   }
   return String(value);
 }
@@ -106,8 +111,11 @@ export default function ReportsContent() {
 
   const importMutation = trpc.reports.importFromKiotViet.useMutation({
     onSuccess: (data) => {
+      const totalNew = data.importedIncome + data.importedExpenses;
+      const totalUpdated = data.updatedIncome + data.updatedExpenses;
+      const totalDeleted = data.deletedIncome + data.deletedExpenses;
       toast.success(
-        `Import xong! Thu: ${data.importedIncome}, Chi: ${data.importedExpenses}, Trùng: ${data.skippedDuplicates}`
+        `Sync xong! Mới: ${totalNew}, Cập nhật: ${totalUpdated}, Xoá: ${totalDeleted}, Trùng: ${data.skippedDuplicates}`
       );
     },
     onError: (err) => {

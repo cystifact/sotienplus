@@ -3,6 +3,11 @@ import { router, protectedProcedure, adminProcedure, requirePermission } from '.
 import { getAdminDb } from '@/lib/firebase-admin';
 import { fetchCashflowByDateRange } from '../services/kiotviet.service';
 
+// Throttle auto-sync per date range to avoid hammering KiotViet when the reports
+// page is re-rendered. Key: "start|end", value: timestamp of last successful run.
+const autoSyncLastRun = new Map<string, number>();
+const AUTO_SYNC_TTL_MS = 5 * 60 * 1000; // 5 minutes
+
 export const reportsRouter = router({
   /**
    * Báo cáo thu chi theo tháng.
@@ -12,13 +17,18 @@ export const reportsRouter = router({
     .input(z.object({
       month: z.string().regex(/^\d{4}-\d{2}$/), // e.g. '2026-01'
     }))
-    .query(async ({ input }) => {
+    .query(async ({ ctx, input }) => {
       const db = getAdminDb();
       const startDate = `${input.month}-01`;
       // End of month: use next month's 00 day trick
       const [year, month] = input.month.split('-').map(Number);
       const lastDay = new Date(year, month, 0).getDate();
       const endDate = `${input.month}-${String(lastDay).padStart(2, '0')}`;
+
+      // Auto-sync KiotViet cashflow into Firestore so reports reflect phiếu created
+      // directly in KiotViet (e.g. "Chi Tiền Trả NCC"). Idempotent via dedup inside
+      // syncKiotVietRange; throttled so rapid re-renders don't spam the API.
+      await maybeAutoSyncKiotViet(db, startDate, endDate, ctx.userData!.id, ctx.userData!.displayName);
 
       // Query cash_records (income)
       const incomeSnap = await db.collection('cash_records')
@@ -108,12 +118,15 @@ export const reportsRouter = router({
       month: z.string().regex(/^\d{4}-\d{2}$/),
       category: z.string().optional(), // filter specific category
     }))
-    .query(async ({ input }) => {
+    .query(async ({ ctx, input }) => {
       const db = getAdminDb();
       const [year, month] = input.month.split('-').map(Number);
       const startDate = `${input.month}-01`;
       const lastDay = new Date(year, month, 0).getDate();
       const endDate = `${input.month}-${String(lastDay).padStart(2, '0')}`;
+
+      // Auto-sync KiotViet cashflow first so detail matches monthlySummary.
+      await maybeAutoSyncKiotViet(db, startDate, endDate, ctx.userData!.id, ctx.userData!.displayName);
 
       const snap = await db.collection('expense_records')
         .where('date', '>=', startDate)
@@ -225,203 +238,386 @@ export const reportsRouter = router({
     }))
     .mutation(async ({ ctx, input }) => {
       const db = getAdminDb();
-      const now = new Date();
-
-      // Fetch both receipts and payments
-      const [receipts, payments] = await Promise.all([
-        fetchCashflowByDateRange(input.startDate, input.endDate, true),
-        fetchCashflowByDateRange(input.startDate, input.endDate, false),
-      ]);
-
-      // Dedup layer 1: existing KiotViet import codes
-      const existingKvCodes = new Set<string>();
-
-      const checkKvDedup = async (collection: string) => {
-        const snap = await db.collection(collection)
-          .where('importSource', '==', 'kiotviet')
-          .select('kiotVietCashflowCode')
-          .get();
-        for (const doc of snap.docs) {
-          const code = doc.data().kiotVietCashflowCode;
-          if (code) existingKvCodes.add(code);
-        }
-      };
-
-      await Promise.all([
-        checkKvDedup('cash_records'),
-        checkKvDedup('expense_records'),
-      ]);
-
-      // Dedup layer 2: match by date+amount+name against manually entered records
-      // Build fingerprint sets from existing records in the date range
-      const existingIncomeFingerprints = new Set<string>();
-      const existingExpenseFingerprints = new Set<string>();
-
-      const [existingIncome, existingExpenses] = await Promise.all([
-        db.collection('cash_records')
-          .where('date', '>=', input.startDate)
-          .where('date', '<=', input.endDate)
-          .select('date', 'amount', 'customerName')
-          .get(),
-        db.collection('expense_records')
-          .where('date', '>=', input.startDate)
-          .where('date', '<=', input.endDate)
-          .select('date', 'amount', 'expenseTypeName', 'notes')
-          .get(),
-      ]);
-
-      for (const doc of existingIncome.docs) {
-        const d = doc.data();
-        if (d.date && d.amount && d.customerName) {
-          existingIncomeFingerprints.add(`${d.date}|${d.amount}|${d.customerName.trim().toLowerCase()}`);
-        }
-      }
-      for (const doc of existingExpenses.docs) {
-        const d = doc.data();
-        if (d.date && d.amount) {
-          // Match by date+amount+notes (description) since expenseTypeName may differ
-          const notes = (d.notes || '').trim().toLowerCase();
-          existingExpenseFingerprints.add(`${d.date}|${d.amount}|${notes}`);
-        }
-      }
-
-      // Import receipts → cash_records
-      let importedIncome = 0;
-      let skippedIncome = 0;
-      const incomeDocs: any[] = [];
-
-      for (const entry of receipts) {
-        const code = entry.code;
-        if (!code || existingKvCodes.has(code)) { skippedIncome++; continue; }
-
-        const entryDate = parseKiotVietDate(entry.transDate);
-        if (!entryDate) continue;
-
-        const amount = entry.amount || 0;
-        const customerName = entry.partnerName || '';
-
-        // Check fingerprint dedup against manually entered records
-        const fp = `${entryDate}|${amount}|${customerName.trim().toLowerCase()}`;
-        if (existingIncomeFingerprints.has(fp)) { skippedIncome++; continue; }
-
-        existingKvCodes.add(code);
-
-        incomeDocs.push({
-          date: entryDate,
-          customerName: customerName || 'Không rõ',
-          amount,
-          collectorId: null,
-          collectorName: 'KiotViet Import',
-          notes: entry.description || '',
-          checkActualReceived: true,
-          checkKiotVietEntered: true,
-          rpaStatus: null,
-          importSource: 'kiotviet',
-          importedFromKiotViet: true,
-          kiotVietCashflowCode: code,
-          isActive: true,
-          createdAt: now,
-          createdBy: ctx.userData!.id,
-          createdByName: ctx.userData!.displayName,
-          updatedAt: now,
-        });
-      }
-
-      // Import payments → expense_records
-      let importedExpenses = 0;
-      let skippedExpenses = 0;
-      const expenseDocs: any[] = [];
-      const newExpenseTypes = new Set<string>();
-
-      for (const entry of payments) {
-        const code = entry.code;
-        if (!code || existingKvCodes.has(code)) { skippedExpenses++; continue; }
-
-        const entryDate = parseKiotVietDate(entry.transDate);
-        if (!entryDate) continue;
-
-        const amount = Math.abs(entry.amount || 0);
-        const notes = (entry.description || '').trim().toLowerCase();
-
-        // Check fingerprint dedup against manually entered records
-        const fp = `${entryDate}|${amount}|${notes}`;
-        if (existingExpenseFingerprints.has(fp)) { skippedExpenses++; continue; }
-
-        existingKvCodes.add(code);
-
-        // cashGroup is the expense category in KiotViet API
-        const typeName = entry.cashGroup || entry.description || 'KiotViet Import';
-
-        expenseDocs.push({
-          date: entryDate,
-          expenseTypeName: typeName,
-          amount,
-          notes: entry.description || '',
-          checkActualPaid: true,
-          checkKiotVietEntered: true,
-          rpaStatus: null,
-          importedFromExcel: true, // Reuse existing flag to skip RPA
-          importSource: 'kiotviet',
-          kiotVietCashflowCode: code,
-          isActive: true,
-          createdAt: now,
-          createdBy: ctx.userData!.id,
-          createdByName: ctx.userData!.displayName,
-          updatedAt: now,
-        });
-
-        newExpenseTypes.add(typeName);
-      }
-
-      // Auto-create missing expense types
-      const existingTypesSnap = await db.collection('expense_types').get();
-      const existingTypeNames = new Set(existingTypesSnap.docs.map(d => d.data().name));
-
-      for (const typeName of newExpenseTypes) {
-        if (!existingTypeNames.has(typeName)) {
-          await db.collection('expense_types').add({
-            name: typeName,
-            sortOrder: 999,
-            isActive: true,
-            createdAt: now,
-            updatedAt: now,
-            createdBy: ctx.userData!.id,
-          });
-        }
-      }
-
-      // Batch write income docs
-      const allIncome = [...incomeDocs];
-      for (let i = 0; i < allIncome.length; i += 500) {
-        const batch = db.batch();
-        const chunk = allIncome.slice(i, i + 500);
-        for (const doc of chunk) {
-          batch.set(db.collection('cash_records').doc(), doc);
-        }
-        await batch.commit();
-        importedIncome += chunk.length;
-      }
-
-      // Batch write expense docs
-      const allExpenses = [...expenseDocs];
-      for (let i = 0; i < allExpenses.length; i += 500) {
-        const batch = db.batch();
-        const chunk = allExpenses.slice(i, i + 500);
-        for (const doc of chunk) {
-          batch.set(db.collection('expense_records').doc(), doc);
-        }
-        await batch.commit();
-        importedExpenses += chunk.length;
-      }
-
-      return {
-        importedIncome,
-        importedExpenses,
-        skippedDuplicates: skippedIncome + skippedExpenses,
-        totalFetched: { receipts: receipts.length, payments: payments.length },
-      };
+      const result = await syncKiotVietRange(
+        db,
+        input.startDate,
+        input.endDate,
+        ctx.userData!.id,
+        ctx.userData!.displayName,
+      );
+      // Invalidate throttle cache so next report load sees fresh state immediately.
+      autoSyncLastRun.clear();
+      return result;
     }),
 });
+
+/**
+ * Import/sync KiotViet cashflow into Firestore for a date range.
+ * Idempotent via 2-layer dedup (kiotVietCashflowCode + date|amount|name/notes).
+ * Returns the counts from the latest run.
+ */
+async function syncKiotVietRange(
+  db: FirebaseFirestore.Firestore,
+  startDate: string,
+  endDate: string,
+  userId: string,
+  userName: string,
+): Promise<{
+  importedIncome: number;
+  importedExpenses: number;
+  updatedIncome: number;
+  updatedExpenses: number;
+  deletedIncome: number;
+  deletedExpenses: number;
+  skippedDuplicates: number;
+  totalFetched: { receipts: number; payments: number };
+}> {
+  const now = new Date();
+
+  // Split date range into monthly chunks to avoid API timeout
+  const monthChunks: { start: string; end: string }[] = [];
+  {
+    const startParts = startDate.split('-').map(Number);
+    const endParts = endDate.split('-').map(Number);
+    let y = startParts[0], m = startParts[1];
+    while (y < endParts[0] || (y === endParts[0] && m <= endParts[1])) {
+      const chunkStart = y === startParts[0] && m === startParts[1]
+        ? startDate
+        : `${y}-${String(m).padStart(2, '0')}-01`;
+      const lastDay = new Date(y, m, 0).getDate();
+      const chunkEnd = y === endParts[0] && m === endParts[1]
+        ? endDate
+        : `${y}-${String(m).padStart(2, '0')}-${lastDay}`;
+      monthChunks.push({ start: chunkStart, end: chunkEnd });
+      m++;
+      if (m > 12) { m = 1; y++; }
+    }
+  }
+
+  const receipts: any[] = [];
+  const payments: any[] = [];
+  for (const chunk of monthChunks) {
+    const [r, p] = await Promise.all([
+      fetchCashflowByDateRange(chunk.start, chunk.end, true),
+      fetchCashflowByDateRange(chunk.start, chunk.end, false),
+    ]);
+    receipts.push(...r);
+    payments.push(...p);
+  }
+
+  // Load all existing records in range. We need full docs (not .select) so we can
+  // diff fields and update when KV entries were edited.
+  const [existingIncomeSnap, existingExpenseSnap] = await Promise.all([
+    db.collection('cash_records')
+      .where('date', '>=', startDate)
+      .where('date', '<=', endDate)
+      .get(),
+    db.collection('expense_records')
+      .where('date', '>=', startDate)
+      .where('date', '<=', endDate)
+      .get(),
+  ]);
+
+  // KV-sourced docs in range, keyed by cashflow code — used for update + soft-delete.
+  type ExistingDoc = { ref: FirebaseFirestore.DocumentReference; data: any };
+  const existingKvIncomeByCode = new Map<string, ExistingDoc>();
+  const existingKvExpenseByCode = new Map<string, ExistingDoc>();
+
+  // Fingerprints from MANUALLY entered (non-KV) docs — dedupe layer for new inserts.
+  const existingIncomeFingerprints = new Set<string>();
+  const existingExpenseFingerprints = new Set<string>();
+
+  for (const doc of existingIncomeSnap.docs) {
+    const d = doc.data();
+    if (d.importSource === 'kiotviet' && d.kiotVietCashflowCode) {
+      existingKvIncomeByCode.set(d.kiotVietCashflowCode, { ref: doc.ref, data: d });
+    } else if (d.date && d.amount && d.customerName) {
+      existingIncomeFingerprints.add(`${d.date}|${d.amount}|${d.customerName.trim().toLowerCase()}`);
+    }
+  }
+  for (const doc of existingExpenseSnap.docs) {
+    const d = doc.data();
+    if (d.importSource === 'kiotviet' && d.kiotVietCashflowCode) {
+      existingKvExpenseByCode.set(d.kiotVietCashflowCode, { ref: doc.ref, data: d });
+    } else if (d.date && d.amount) {
+      const notes = (d.notes || '').trim().toLowerCase();
+      existingExpenseFingerprints.add(`${d.date}|${d.amount}|${notes}`);
+    }
+  }
+
+  // Global KV code set (across ALL dates) — prevents re-inserting a code that
+  // exists in a doc whose date was moved outside the current range.
+  const globalKvCodes = new Set<string>();
+  const loadGlobalKvCodes = async (collection: string) => {
+    const snap = await db.collection(collection)
+      .where('importSource', '==', 'kiotviet')
+      .select('kiotVietCashflowCode')
+      .get();
+    for (const doc of snap.docs) {
+      const code = doc.data().kiotVietCashflowCode;
+      if (code) globalKvCodes.add(code);
+    }
+  };
+  await Promise.all([loadGlobalKvCodes('cash_records'), loadGlobalKvCodes('expense_records')]);
+
+  // --- Process receipts: insert new / update changed / track seen codes ---
+  let importedIncome = 0;
+  let updatedIncome = 0;
+  let skippedIncome = 0;
+  const incomeDocs: any[] = [];
+  const incomeUpdates: { ref: FirebaseFirestore.DocumentReference; data: any }[] = [];
+  const seenReceiptCodes = new Set<string>();
+
+  for (const entry of receipts) {
+    const code = entry.code;
+    if (!code) continue;
+    seenReceiptCodes.add(code);
+
+    const entryDate = parseKiotVietDate(entry.transDate);
+    if (!entryDate) continue;
+
+    const amount = entry.amount || 0;
+    const customerName = entry.partnerName || '';
+    const resolvedCustomer = customerName || 'Không rõ';
+    const entryNotes = entry.description || '';
+
+    const existing = existingKvIncomeByCode.get(code);
+    if (existing) {
+      const d = existing.data;
+      const changed =
+        d.date !== entryDate ||
+        d.amount !== amount ||
+        (d.customerName || '') !== resolvedCustomer ||
+        (d.notes || '') !== entryNotes ||
+        d.isActive === false;
+      if (changed) {
+        incomeUpdates.push({
+          ref: existing.ref,
+          data: {
+            date: entryDate,
+            amount,
+            customerName: resolvedCustomer,
+            notes: entryNotes,
+            isActive: true,
+            updatedAt: now,
+          },
+        });
+      }
+      continue;
+    }
+
+    // Code exists elsewhere (outside range) — skip to avoid duplicate insert.
+    if (globalKvCodes.has(code)) { skippedIncome++; continue; }
+
+    // Fingerprint dedup against manually entered records.
+    const fp = `${entryDate}|${amount}|${customerName.trim().toLowerCase()}`;
+    if (existingIncomeFingerprints.has(fp)) { skippedIncome++; continue; }
+
+    globalKvCodes.add(code);
+
+    incomeDocs.push({
+      date: entryDate,
+      customerName: resolvedCustomer,
+      amount,
+      collectorId: null,
+      collectorName: 'KiotViet Import',
+      notes: entryNotes,
+      checkActualReceived: true,
+      checkKiotVietEntered: true,
+      rpaStatus: null,
+      importSource: 'kiotviet',
+      importedFromKiotViet: true,
+      kiotVietCashflowCode: code,
+      isActive: true,
+      createdAt: now,
+      createdBy: userId,
+      createdByName: userName,
+      updatedAt: now,
+    });
+  }
+
+  // --- Process payments ---
+  let importedExpenses = 0;
+  let updatedExpenses = 0;
+  let skippedExpenses = 0;
+  const expenseDocs: any[] = [];
+  const expenseUpdates: { ref: FirebaseFirestore.DocumentReference; data: any }[] = [];
+  const newExpenseTypes = new Set<string>();
+  const seenPaymentCodes = new Set<string>();
+
+  for (const entry of payments) {
+    const code = entry.code;
+    if (!code) continue;
+    seenPaymentCodes.add(code);
+
+    const entryDate = parseKiotVietDate(entry.transDate);
+    if (!entryDate) continue;
+
+    const amount = Math.abs(entry.amount || 0);
+    const entryNotes = entry.description || '';
+    const notesLower = entryNotes.trim().toLowerCase();
+    const typeName = entry.cashGroup || entry.description || 'KiotViet Import';
+
+    const existing = existingKvExpenseByCode.get(code);
+    if (existing) {
+      const d = existing.data;
+      const changed =
+        d.date !== entryDate ||
+        d.amount !== amount ||
+        (d.expenseTypeName || '') !== typeName ||
+        (d.notes || '') !== entryNotes ||
+        d.isActive === false;
+      if (changed) {
+        expenseUpdates.push({
+          ref: existing.ref,
+          data: {
+            date: entryDate,
+            amount,
+            expenseTypeName: typeName,
+            notes: entryNotes,
+            isActive: true,
+            updatedAt: now,
+          },
+        });
+        newExpenseTypes.add(typeName);
+      }
+      continue;
+    }
+
+    if (globalKvCodes.has(code)) { skippedExpenses++; continue; }
+
+    const fp = `${entryDate}|${amount}|${notesLower}`;
+    if (existingExpenseFingerprints.has(fp)) { skippedExpenses++; continue; }
+
+    globalKvCodes.add(code);
+
+    expenseDocs.push({
+      date: entryDate,
+      expenseTypeName: typeName,
+      amount,
+      notes: entryNotes,
+      checkActualPaid: true,
+      checkKiotVietEntered: true,
+      rpaStatus: null,
+      importedFromExcel: true, // Reuse existing flag to skip RPA
+      importSource: 'kiotviet',
+      kiotVietCashflowCode: code,
+      isActive: true,
+      createdAt: now,
+      createdBy: userId,
+      createdByName: userName,
+      updatedAt: now,
+    });
+
+    newExpenseTypes.add(typeName);
+  }
+
+  // --- Soft-delete: KV docs in range whose code is no longer returned by KV ---
+  let deletedIncome = 0;
+  let deletedExpenses = 0;
+  const incomeDeletes: FirebaseFirestore.DocumentReference[] = [];
+  const expenseDeletes: FirebaseFirestore.DocumentReference[] = [];
+
+  for (const [code, existing] of existingKvIncomeByCode) {
+    if (seenReceiptCodes.has(code)) continue;
+    if (existing.data.isActive === false) continue;
+    incomeDeletes.push(existing.ref);
+  }
+  for (const [code, existing] of existingKvExpenseByCode) {
+    if (seenPaymentCodes.has(code)) continue;
+    if (existing.data.isActive === false) continue;
+    expenseDeletes.push(existing.ref);
+  }
+
+  // Auto-create missing expense types
+  if (newExpenseTypes.size > 0) {
+    const existingTypesSnap = await db.collection('expense_types').get();
+    const existingTypeNames = new Set(existingTypesSnap.docs.map(d => d.data().name));
+    for (const typeName of newExpenseTypes) {
+      if (!existingTypeNames.has(typeName)) {
+        await db.collection('expense_types').add({
+          name: typeName,
+          sortOrder: 999,
+          isActive: true,
+          createdAt: now,
+          updatedAt: now,
+          createdBy: userId,
+        });
+      }
+    }
+  }
+
+  // Batch write: inserts, updates, soft-deletes. Firestore batches max 500 ops.
+  const commitBatches = async (
+    ops: Array<{ type: 'set' | 'update'; ref: FirebaseFirestore.DocumentReference; data: any }>,
+  ) => {
+    for (let i = 0; i < ops.length; i += 500) {
+      const batch = db.batch();
+      for (const op of ops.slice(i, i + 500)) {
+        if (op.type === 'set') batch.set(op.ref, op.data);
+        else batch.update(op.ref, op.data);
+      }
+      await batch.commit();
+    }
+  };
+
+  const incomeOps: Array<{ type: 'set' | 'update'; ref: FirebaseFirestore.DocumentReference; data: any }> = [
+    ...incomeDocs.map(d => ({ type: 'set' as const, ref: db.collection('cash_records').doc(), data: d })),
+    ...incomeUpdates.map(u => ({ type: 'update' as const, ref: u.ref, data: u.data })),
+    ...incomeDeletes.map(ref => ({ type: 'update' as const, ref, data: { isActive: false, updatedAt: now } })),
+  ];
+  const expenseOps: Array<{ type: 'set' | 'update'; ref: FirebaseFirestore.DocumentReference; data: any }> = [
+    ...expenseDocs.map(d => ({ type: 'set' as const, ref: db.collection('expense_records').doc(), data: d })),
+    ...expenseUpdates.map(u => ({ type: 'update' as const, ref: u.ref, data: u.data })),
+    ...expenseDeletes.map(ref => ({ type: 'update' as const, ref, data: { isActive: false, updatedAt: now } })),
+  ];
+
+  await commitBatches(incomeOps);
+  await commitBatches(expenseOps);
+
+  importedIncome = incomeDocs.length;
+  importedExpenses = expenseDocs.length;
+  updatedIncome = incomeUpdates.length;
+  updatedExpenses = expenseUpdates.length;
+  deletedIncome = incomeDeletes.length;
+  deletedExpenses = expenseDeletes.length;
+
+  return {
+    importedIncome,
+    importedExpenses,
+    updatedIncome,
+    updatedExpenses,
+    deletedIncome,
+    deletedExpenses,
+    skippedDuplicates: skippedIncome + skippedExpenses,
+    totalFetched: { receipts: receipts.length, payments: payments.length },
+  };
+}
+
+/**
+ * Throttled wrapper for report auto-sync. Runs syncKiotVietRange at most once per
+ * date range per AUTO_SYNC_TTL_MS. Swallows errors so report never fails if KV is down.
+ */
+async function maybeAutoSyncKiotViet(
+  db: FirebaseFirestore.Firestore,
+  startDate: string,
+  endDate: string,
+  userId: string,
+  userName: string,
+): Promise<void> {
+  const key = `${startDate}|${endDate}`;
+  const last = autoSyncLastRun.get(key) || 0;
+  if (Date.now() - last < AUTO_SYNC_TTL_MS) return;
+  // Optimistically set the timestamp so parallel requests don't all run the sync.
+  autoSyncLastRun.set(key, Date.now());
+  try {
+    await syncKiotVietRange(db, startDate, endDate, userId, userName);
+  } catch (err) {
+    console.error('[reports.maybeAutoSyncKiotViet] sync failed:', err);
+    // Roll back so the next request can retry.
+    autoSyncLastRun.delete(key);
+  }
+}
 
 /** Parse KiotViet date string to 'YYYY-MM-DD' format */
 function parseKiotVietDate(dateStr: string | undefined | null): string | null {
