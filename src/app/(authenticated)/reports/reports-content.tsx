@@ -123,6 +123,17 @@ export default function ReportsContent() {
     },
   });
 
+  const cleanupMutation = trpc.reports.cleanupPostCutoffKvImports.useMutation({
+    onSuccess: (data) => {
+      toast.success(
+        `Dọn xong! Xoá ${data.deletedIncome} thu + ${data.deletedExpenses} chi (post-${data.cutoff}). Giữ ${data.keptSupplierPayments} phiếu NCC.`
+      );
+    },
+    onError: (err) => {
+      toast.error(`Dọn lỗi: ${err.message}`);
+    },
+  });
+
   const openExpenseDetail = useCallback((month: string, category?: string) => {
     setDetailMonth(month);
     setDetailCategory(category);
@@ -466,6 +477,40 @@ export default function ReportsContent() {
                 Trùng: {importMutation.data.skippedDuplicates}
               </p>
             )}
+
+            {/* One-time cleanup: remove KV imports after cutoff that duplicate manual entries */}
+            <div className="mt-4 pt-3 border-t">
+              <p className="text-[10px] md:text-xs text-muted-foreground mb-2">
+                Dọn các phiếu KiotViet import sau 15/02/2026 không phải "Tiền trả NCC"
+                (trùng với bản ghi bạn đã nhập tay). Không ảnh hưởng phiếu NCC.
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  if (confirm('Soft-delete tất cả bản ghi KiotViet import ≥ 15/02/2026 (trừ phiếu NCC)?\n\nKhông thể undo từ UI.')) {
+                    cleanupMutation.mutate();
+                  }
+                }}
+                disabled={cleanupMutation.isPending}
+                className="w-full sm:w-auto"
+              >
+                {cleanupMutation.isPending ? (
+                  <>
+                    <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                    Đang dọn...
+                  </>
+                ) : (
+                  'Dọn dữ liệu trùng'
+                )}
+              </Button>
+              {cleanupMutation.data && (
+                <p className="mt-2 text-xs md:text-sm text-muted-foreground">
+                  Xoá: {cleanupMutation.data.deletedIncome} thu + {cleanupMutation.data.deletedExpenses} chi.
+                  Giữ lại {cleanupMutation.data.keptSupplierPayments} phiếu NCC.
+                </p>
+              )}
+            </div>
           </CardContent>
         </Card>
       )}

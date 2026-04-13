@@ -13,6 +13,27 @@ const AUTO_SYNC_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const SYSTEM_USER_ID = 'kiotviet-auto-sync';
 const SYSTEM_USER_NAME = 'KiotViet Auto-Sync';
 
+// Date SoTienPlus became the authoritative source for income & non-NCC expenses.
+// Before this date: KiotViet is the only source of truth — sync everything.
+// On/after this date: SoTienPlus is authoritative, and only KiotViet-only expense
+// types (Chi Tiền Trả NCC) are synced to avoid creating duplicates of records the
+// user already entered manually in SoTienPlus.
+const SOTIENPLUS_CUTOFF_DATE = '2026-02-15';
+
+/** Match KiotViet supplier payment categories. Covers observed variants:
+ *    - "Tiền trả NCC"
+ *    - "Chi Tiền trả NCC"
+ *    - "Trả tiền hàng NCC"
+ *  Matches anything containing "ncc" (nhà cung cấp) or the full phrase, which is
+ *  specific enough since no ordinary expense category uses that acronym.
+ *  These entries are created directly in KiotViet (not via SoTienPlus) and must
+ *  be synced even after the SoTienPlus cutoff date. */
+function isSupplierPaymentCashGroup(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  const s = raw.toLowerCase();
+  return s.includes('ncc') || s.includes('nhà cung cấp');
+}
+
 export const reportsRouter = router({
   /**
    * Báo cáo thu chi theo tháng.
@@ -255,6 +276,78 @@ export const reportsRouter = router({
       autoSyncLastRun.clear();
       return result;
     }),
+
+  /**
+   * One-time cleanup for records mistakenly imported from KiotViet for dates
+   * on/after the SoTienPlus cutoff. Soft-deletes:
+   *   - ALL KV-sourced cash_records (income) dated >= cutoff
+   *   - KV-sourced expense_records dated >= cutoff whose expenseTypeName is NOT
+   *     a supplier payment (Tiền trả NCC, Trả tiền hàng NCC, ...)
+   * These duplicate records that the user entered manually in SoTienPlus.
+   * Admin only.
+   */
+  cleanupPostCutoffKvImports: adminProcedure
+    .mutation(async ({ ctx }) => {
+      const db = getAdminDb();
+      const now = new Date();
+
+      const [incomeSnap, expenseSnap] = await Promise.all([
+        db.collection('cash_records')
+          .where('importSource', '==', 'kiotviet')
+          .where('date', '>=', SOTIENPLUS_CUTOFF_DATE)
+          .get(),
+        db.collection('expense_records')
+          .where('importSource', '==', 'kiotviet')
+          .where('date', '>=', SOTIENPLUS_CUTOFF_DATE)
+          .get(),
+      ]);
+
+      const incomeRefs: FirebaseFirestore.DocumentReference[] = [];
+      for (const doc of incomeSnap.docs) {
+        const d = doc.data();
+        if (d.isActive === false) continue;
+        incomeRefs.push(doc.ref);
+      }
+
+      const expenseRefs: FirebaseFirestore.DocumentReference[] = [];
+      let keptNcc = 0;
+      for (const doc of expenseSnap.docs) {
+        const d = doc.data();
+        if (d.isActive === false) continue;
+        if (isSupplierPaymentCashGroup(d.expenseTypeName)) {
+          keptNcc++;
+          continue;
+        }
+        expenseRefs.push(doc.ref);
+      }
+
+      const commitSoftDeletes = async (refs: FirebaseFirestore.DocumentReference[]) => {
+        for (let i = 0; i < refs.length; i += 500) {
+          const batch = db.batch();
+          for (const ref of refs.slice(i, i + 500)) {
+            batch.update(ref, {
+              isActive: false,
+              updatedAt: now,
+              cleanupReason: 'post-cutoff non-NCC KiotViet import',
+              cleanupBy: ctx.userData!.id,
+            });
+          }
+          await batch.commit();
+        }
+      };
+      await commitSoftDeletes(incomeRefs);
+      await commitSoftDeletes(expenseRefs);
+
+      // Invalidate throttle so next report load runs a fresh sync.
+      autoSyncLastRun.clear();
+
+      return {
+        deletedIncome: incomeRefs.length,
+        deletedExpenses: expenseRefs.length,
+        keptSupplierPayments: keptNcc,
+        cutoff: SOTIENPLUS_CUTOFF_DATE,
+      };
+    }),
 });
 
 /**
@@ -300,16 +393,31 @@ async function syncKiotVietRange(
     }
   }
 
-  const receipts: any[] = [];
-  const payments: any[] = [];
+  const rawReceipts: any[] = [];
+  const rawPayments: any[] = [];
   for (const chunk of monthChunks) {
     const [r, p] = await Promise.all([
       fetchCashflowByDateRange(chunk.start, chunk.end, true),
       fetchCashflowByDateRange(chunk.start, chunk.end, false),
     ]);
-    receipts.push(...r);
-    payments.push(...p);
+    rawReceipts.push(...r);
+    rawPayments.push(...p);
   }
+
+  // Apply SoTienPlus cutoff filter:
+  //   - Receipts: pre-cutoff only (post-cutoff income comes from SoTienPlus).
+  //   - Payments: pre-cutoff → all; post-cutoff → only supplier payments (Chi Trả NCC).
+  // This prevents duplicates of records the user entered manually in SoTienPlus.
+  const receipts = rawReceipts.filter((entry) => {
+    const d = parseKiotVietDate(entry.transDate);
+    return !!d && d < SOTIENPLUS_CUTOFF_DATE;
+  });
+  const payments = rawPayments.filter((entry) => {
+    const d = parseKiotVietDate(entry.transDate);
+    if (!d) return false;
+    if (d < SOTIENPLUS_CUTOFF_DATE) return true;
+    return isSupplierPaymentCashGroup(entry.cashGroup);
+  });
 
   // Load all existing records in range. We need full docs (not .select) so we can
   // diff fields and update when KV entries were edited.
@@ -336,7 +444,12 @@ async function syncKiotVietRange(
   for (const doc of existingIncomeSnap.docs) {
     const d = doc.data();
     if (d.importSource === 'kiotviet' && d.kiotVietCashflowCode) {
-      existingKvIncomeByCode.set(d.kiotVietCashflowCode, { ref: doc.ref, data: d });
+      // Only manage (update / soft-delete) pre-cutoff KV income. Post-cutoff
+      // income docs are owned by the SoTienPlus user workflow — sync leaves them
+      // alone even if they happen to have a kiotVietCashflowCode.
+      if (d.date && d.date < SOTIENPLUS_CUTOFF_DATE) {
+        existingKvIncomeByCode.set(d.kiotVietCashflowCode, { ref: doc.ref, data: d });
+      }
     } else if (d.date && d.amount && d.customerName) {
       existingIncomeFingerprints.add(`${d.date}|${d.amount}|${d.customerName.trim().toLowerCase()}`);
     }
@@ -344,7 +457,12 @@ async function syncKiotVietRange(
   for (const doc of existingExpenseSnap.docs) {
     const d = doc.data();
     if (d.importSource === 'kiotviet' && d.kiotVietCashflowCode) {
-      existingKvExpenseByCode.set(d.kiotVietCashflowCode, { ref: doc.ref, data: d });
+      // Manage if pre-cutoff (historical) OR a supplier payment (KV-only category).
+      const isPreCutoff = d.date && d.date < SOTIENPLUS_CUTOFF_DATE;
+      const isSupplierPayment = isSupplierPaymentCashGroup(d.expenseTypeName);
+      if (isPreCutoff || isSupplierPayment) {
+        existingKvExpenseByCode.set(d.kiotVietCashflowCode, { ref: doc.ref, data: d });
+      }
     } else if (d.date && d.amount) {
       const notes = (d.notes || '').trim().toLowerCase();
       existingExpenseFingerprints.add(`${d.date}|${d.amount}|${notes}`);
