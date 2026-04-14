@@ -29,6 +29,7 @@ import { Loader2, BarChart3, Upload, ChevronRight, Home } from 'lucide-react';
 import { toast } from 'sonner';
 import { formatNumber, cn } from '@/lib/utils';
 import { useCurrentUserPermissions } from '@/hooks/use-current-user-permissions';
+import { SOTIENPLUS_CUTOFF_DATE } from '@/lib/kiotviet-sync-config';
 
 function getVietnamNow() {
   const s = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' });
@@ -93,6 +94,14 @@ export default function ReportsContent() {
 
   const { role } = useCurrentUserPermissions();
   const isAdmin = role === 'admin';
+  const trpcUtils = trpc.useUtils();
+
+  // Format "2026-02-15" → "15/02/2026" for user-facing labels.
+  const formatCutoff = (iso: string) => {
+    const [y, m, d] = iso.split('-');
+    return `${d}/${m}/${y}`;
+  };
+  const cutoffLabel = formatCutoff(SOTIENPLUS_CUTOFF_DATE);
 
   const monthlyQuery = trpc.reports.monthlySummary.useQuery(
     { month: selectedMonth },
@@ -110,13 +119,18 @@ export default function ReportsContent() {
   );
 
   const importMutation = trpc.reports.importFromKiotViet.useMutation({
-    onSuccess: (data) => {
+    onSuccess: async (data) => {
       const totalNew = data.importedIncome + data.importedExpenses;
       const totalUpdated = data.updatedIncome + data.updatedExpenses;
       const totalDeleted = data.deletedIncome + data.deletedExpenses;
       toast.success(
         `Sync xong! Mới: ${totalNew}, Cập nhật: ${totalUpdated}, Xoá: ${totalDeleted}, Trùng: ${data.skippedDuplicates}`
       );
+      await Promise.all([
+        trpcUtils.reports.monthlySummary.invalidate(),
+        trpcUtils.reports.yearlyOverview.invalidate(),
+        trpcUtils.reports.expenseDetail.invalidate(),
+      ]);
     },
     onError: (err) => {
       toast.error(`Import lỗi: ${err.message}`);
@@ -124,10 +138,15 @@ export default function ReportsContent() {
   });
 
   const cleanupMutation = trpc.reports.cleanupPostCutoffKvImports.useMutation({
-    onSuccess: (data) => {
+    onSuccess: async (data) => {
       toast.success(
-        `Dọn xong! Xoá ${data.deletedIncome} thu + ${data.deletedExpenses} chi (post-${data.cutoff}). Giữ ${data.keptSupplierPayments} phiếu NCC.`
+        `Dọn xong! Xoá ${data.deletedIncome} thu + ${data.deletedExpenses} chi (từ ${formatCutoff(data.cutoff)}). Giữ ${data.keptSupplierPayments} phiếu NCC.`
       );
+      await Promise.all([
+        trpcUtils.reports.monthlySummary.invalidate(),
+        trpcUtils.reports.yearlyOverview.invalidate(),
+        trpcUtils.reports.expenseDetail.invalidate(),
+      ]);
     },
     onError: (err) => {
       toast.error(`Dọn lỗi: ${err.message}`);
@@ -481,14 +500,14 @@ export default function ReportsContent() {
             {/* One-time cleanup: remove KV imports after cutoff that duplicate manual entries */}
             <div className="mt-4 pt-3 border-t">
               <p className="text-[10px] md:text-xs text-muted-foreground mb-2">
-                Dọn các phiếu KiotViet import sau 15/02/2026 không phải "Tiền trả NCC"
+                Dọn các phiếu KiotViet import từ {cutoffLabel} trở đi không phải "Tiền trả NCC"
                 (trùng với bản ghi bạn đã nhập tay). Không ảnh hưởng phiếu NCC.
               </p>
               <Button
                 variant="outline"
                 size="sm"
                 onClick={() => {
-                  if (confirm('Soft-delete tất cả bản ghi KiotViet import ≥ 15/02/2026 (trừ phiếu NCC)?\n\nKhông thể undo từ UI.')) {
+                  if (confirm(`Soft-delete tất cả bản ghi KiotViet import từ ${cutoffLabel} trở đi (trừ phiếu NCC)?\n\nKhông thể undo từ UI.`)) {
                     cleanupMutation.mutate();
                   }
                 }}

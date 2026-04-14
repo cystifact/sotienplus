@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { router, protectedProcedure, adminProcedure, requirePermission } from '../trpc';
 import { getAdminDb } from '@/lib/firebase-admin';
 import { fetchCashflowByDateRange } from '../services/kiotviet.service';
+import { SOTIENPLUS_CUTOFF_DATE, isSupplierPaymentCashGroup } from '@/lib/kiotviet-sync-config';
 
 // Throttle auto-sync per date range to avoid hammering KiotViet when the reports
 // page is re-rendered. Key: "start|end", value: timestamp of last successful run.
@@ -12,27 +13,6 @@ const AUTO_SYNC_TTL_MS = 5 * 60 * 1000; // 5 minutes
 // viewer who happened to trigger the sync.
 const SYSTEM_USER_ID = 'kiotviet-auto-sync';
 const SYSTEM_USER_NAME = 'KiotViet Auto-Sync';
-
-// Date SoTienPlus became the authoritative source for income & non-NCC expenses.
-// Before this date: KiotViet is the only source of truth — sync everything.
-// On/after this date: SoTienPlus is authoritative, and only KiotViet-only expense
-// types (Chi Tiền Trả NCC) are synced to avoid creating duplicates of records the
-// user already entered manually in SoTienPlus.
-const SOTIENPLUS_CUTOFF_DATE = '2026-02-15';
-
-/** Match KiotViet supplier payment categories. Covers observed variants:
- *    - "Tiền trả NCC"
- *    - "Chi Tiền trả NCC"
- *    - "Trả tiền hàng NCC"
- *  Matches anything containing "ncc" (nhà cung cấp) or the full phrase, which is
- *  specific enough since no ordinary expense category uses that acronym.
- *  These entries are created directly in KiotViet (not via SoTienPlus) and must
- *  be synced even after the SoTienPlus cutoff date. */
-function isSupplierPaymentCashGroup(raw: string | null | undefined): boolean {
-  if (!raw) return false;
-  const s = raw.toLowerCase();
-  return s.includes('ncc') || s.includes('nhà cung cấp');
-}
 
 export const reportsRouter = router({
   /**
@@ -291,21 +271,18 @@ export const reportsRouter = router({
       const db = getAdminDb();
       const now = new Date();
 
+      // Query KV-sourced docs by importSource only, then filter by date in memory.
+      // Avoids needing a Firestore composite index on (importSource, date).
       const [incomeSnap, expenseSnap] = await Promise.all([
-        db.collection('cash_records')
-          .where('importSource', '==', 'kiotviet')
-          .where('date', '>=', SOTIENPLUS_CUTOFF_DATE)
-          .get(),
-        db.collection('expense_records')
-          .where('importSource', '==', 'kiotviet')
-          .where('date', '>=', SOTIENPLUS_CUTOFF_DATE)
-          .get(),
+        db.collection('cash_records').where('importSource', '==', 'kiotviet').get(),
+        db.collection('expense_records').where('importSource', '==', 'kiotviet').get(),
       ]);
 
       const incomeRefs: FirebaseFirestore.DocumentReference[] = [];
       for (const doc of incomeSnap.docs) {
         const d = doc.data();
         if (d.isActive === false) continue;
+        if (!d.date || d.date < SOTIENPLUS_CUTOFF_DATE) continue;
         incomeRefs.push(doc.ref);
       }
 
@@ -314,6 +291,7 @@ export const reportsRouter = router({
       for (const doc of expenseSnap.docs) {
         const d = doc.data();
         if (d.isActive === false) continue;
+        if (!d.date || d.date < SOTIENPLUS_CUTOFF_DATE) continue;
         if (isSupplierPaymentCashGroup(d.expenseTypeName)) {
           keptNcc++;
           continue;
@@ -404,7 +382,7 @@ async function syncKiotVietRange(
     rawPayments.push(...p);
   }
 
-  // Apply SoTienPlus cutoff filter:
+  // Apply SoTienPlus cutoff filter for the processing loops:
   //   - Receipts: pre-cutoff only (post-cutoff income comes from SoTienPlus).
   //   - Payments: pre-cutoff → all; post-cutoff → only supplier payments (Chi Trả NCC).
   // This prevents duplicates of records the user entered manually in SoTienPlus.
@@ -418,6 +396,15 @@ async function syncKiotVietRange(
     if (d < SOTIENPLUS_CUTOFF_DATE) return true;
     return isSupplierPaymentCashGroup(entry.cashGroup);
   });
+
+  // Raw seen-code sets (pre-filter) — used for soft-delete decisions so that a
+  // KV entry whose date was moved INTO post-cutoff isn't mistaken for a deletion
+  // and doesn't cause its pre-cutoff Firestore doc to be wrongly soft-deleted.
+  // Soft-delete only kicks in if a code truly no longer appears anywhere in KV.
+  const rawSeenReceiptCodes = new Set<string>();
+  for (const e of rawReceipts) if (e.code) rawSeenReceiptCodes.add(e.code);
+  const rawSeenPaymentCodes = new Set<string>();
+  for (const e of rawPayments) if (e.code) rawSeenPaymentCodes.add(e.code);
 
   // Load all existing records in range. We need full docs (not .select) so we can
   // diff fields and update when KV entries were edited.
@@ -484,18 +471,16 @@ async function syncKiotVietRange(
   };
   await Promise.all([loadGlobalKvCodes('cash_records'), loadGlobalKvCodes('expense_records')]);
 
-  // --- Process receipts: insert new / update changed / track seen codes ---
+  // --- Process receipts: insert new / update changed ---
   let importedIncome = 0;
   let updatedIncome = 0;
   let skippedIncome = 0;
   const incomeDocs: any[] = [];
   const incomeUpdates: { ref: FirebaseFirestore.DocumentReference; data: any }[] = [];
-  const seenReceiptCodes = new Set<string>();
 
   for (const entry of receipts) {
     const code = entry.code;
     if (!code) continue;
-    seenReceiptCodes.add(code);
 
     const entryDate = parseKiotVietDate(entry.transDate);
     if (!entryDate) continue;
@@ -590,12 +575,10 @@ async function syncKiotVietRange(
   const expenseDocs: any[] = [];
   const expenseUpdates: { ref: FirebaseFirestore.DocumentReference; data: any }[] = [];
   const newExpenseTypes = new Set<string>();
-  const seenPaymentCodes = new Set<string>();
 
   for (const entry of payments) {
     const code = entry.code;
     if (!code) continue;
-    seenPaymentCodes.add(code);
 
     const entryDate = parseKiotVietDate(entry.transDate);
     if (!entryDate) continue;
@@ -687,13 +670,16 @@ async function syncKiotVietRange(
   const incomeDeletes: FirebaseFirestore.DocumentReference[] = [];
   const expenseDeletes: FirebaseFirestore.DocumentReference[] = [];
 
+  // Use the RAW seen sets (pre-cutoff filter) so a date-moved entry isn't mistaken
+  // for a deletion. If a code still appears anywhere in the KV response, we leave
+  // the existing Firestore doc alone — update/insert logic handles the rest.
   for (const [code, existing] of existingKvIncomeByCode) {
-    if (seenReceiptCodes.has(code)) continue;
+    if (rawSeenReceiptCodes.has(code)) continue;
     if (existing.data.isActive === false) continue;
     incomeDeletes.push(existing.ref);
   }
   for (const [code, existing] of existingKvExpenseByCode) {
-    if (seenPaymentCodes.has(code)) continue;
+    if (rawSeenPaymentCodes.has(code)) continue;
     if (existing.data.isActive === false) continue;
     expenseDeletes.push(existing.ref);
   }
