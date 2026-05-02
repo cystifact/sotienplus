@@ -43,3 +43,8 @@ ui-debug.log
 
 # windows artifacts
 nul
+
+# playwright
+/e2e/test-results
+/e2e/playwright-report
+/playwright/.cache

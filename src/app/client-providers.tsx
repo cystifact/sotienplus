@@ -64,8 +64,12 @@ function useSyncServerSession(user: any) {
 }
 
 /**
- * Tracks the visual viewport height (accounts for virtual keyboard on mobile)
- * and sets a CSS custom property --visual-vh that dialogs/modals can use.
+ * Tracks the visual viewport height + offset (accounts for virtual keyboard on
+ * mobile) and exposes them as CSS custom properties:
+ *   --visual-vh      → vv.height (visible area height)
+ *   --visual-vh-top  → vv.offsetTop (top of visible area within layout viewport)
+ * Dialogs center themselves at `--visual-vh-top + --visual-vh/2` so they sit in
+ * the visible area above the keyboard.
  */
 function useVisualViewportHeight() {
   useEffect(() => {
@@ -74,44 +78,117 @@ function useVisualViewportHeight() {
 
     const update = () => {
       document.documentElement.style.setProperty('--visual-vh', `${vv.height}px`);
+      document.documentElement.style.setProperty('--visual-vh-top', `${vv.offsetTop}px`);
+      // Keyboard open if visual viewport is materially smaller than layout viewport.
+      // 150px threshold absorbs URL-bar collapse without false positives.
+      const kbOpen = vv.height < window.innerHeight - 150 ? '1' : '0';
+      document.documentElement.style.setProperty('--keyboard-active', kbOpen);
     };
 
     update();
     vv.addEventListener('resize', update);
-    return () => vv.removeEventListener('resize', update);
+    vv.addEventListener('scroll', update);
+    return () => {
+      vv.removeEventListener('resize', update);
+      vv.removeEventListener('scroll', update);
+    };
   }, []);
 }
 
 /**
- * Auto-reload when a new service worker activates after deploy.
- * Prevents blank screen caused by stale SW serving old assets.
+ * Reload when a JS chunk fails to load. After deploy, iOS PWA may serve cached
+ * HTML referencing chunk hashes that no longer exist on the server (404) →
+ * blank screen on hydrate. A reload pulls fresh HTML + matching chunks.
+ *
+ * Guard with a session flag so we don't reload-loop if the chunk genuinely is
+ * gone (e.g. server rolled back).
+ */
+function useChunkErrorRecovery() {
+  useEffect(() => {
+    const RELOAD_KEY = '__chunk_reload_at';
+    const isChunkError = (msg: unknown) =>
+      typeof msg === 'string' &&
+      (msg.includes('Loading chunk') ||
+        msg.includes('ChunkLoadError') ||
+        msg.includes('Failed to fetch dynamically imported module') ||
+        msg.includes("error loading dynamically imported module"));
+
+    const tryReload = () => {
+      try {
+        const last = Number(sessionStorage.getItem(RELOAD_KEY) || 0);
+        if (Date.now() - last < 30_000) return; // already reloaded recently — bail
+        sessionStorage.setItem(RELOAD_KEY, String(Date.now()));
+      } catch {}
+      window.location.reload();
+    };
+
+    const onError = (e: ErrorEvent) => {
+      if (isChunkError(e.message) || isChunkError(String(e.error))) tryReload();
+    };
+    const onRejection = (e: PromiseRejectionEvent) => {
+      const reason = e.reason;
+      const msg = reason instanceof Error ? `${reason.name}: ${reason.message}` : String(reason);
+      if (isChunkError(msg)) tryReload();
+    };
+
+    window.addEventListener('error', onError);
+    window.addEventListener('unhandledrejection', onRejection);
+    return () => {
+      window.removeEventListener('error', onError);
+      window.removeEventListener('unhandledrejection', onRejection);
+    };
+  }, []);
+}
+
+/**
+ * Auto-reload when a new service worker activates after deploy, and poll for
+ * updates whenever the PWA is brought back to the foreground. Prevents blank
+ * screen caused by stale SW serving old assets — common on iOS PWAs that stay
+ * suspended for hours/days between launches.
  */
 function useServiceWorkerUpdate() {
   useEffect(() => {
     if (!('serviceWorker' in navigator)) return;
 
-    navigator.serviceWorker.ready.then((registration) => {
-      registration.addEventListener('updatefound', () => {
-        const newWorker = registration.installing;
-        if (!newWorker) return;
+    const isUserBusy = () => {
+      const active = document.activeElement as HTMLElement | null;
+      const tag = active?.tagName;
+      return (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        active?.isContentEditable === true
+      );
+    };
 
-        newWorker.addEventListener('statechange', () => {
-          // New SW activated + there was a previous SW → reload to get fresh assets.
-          // Skip when the user is actively typing so mid-entry form data isn't lost;
-          // they'll get the new assets on the next natural navigation.
-          if (newWorker.state === 'activated' && navigator.serviceWorker.controller) {
-            const active = document.activeElement as HTMLElement | null;
-            const tag = active?.tagName;
-            const isEditing =
-              tag === 'INPUT' ||
-              tag === 'TEXTAREA' ||
-              tag === 'SELECT' ||
-              active?.isContentEditable === true;
-            if (!isEditing) window.location.reload();
-          }
-        });
+    let registration: ServiceWorkerRegistration | null = null;
+
+    const watchInstalling = (worker: ServiceWorker | null) => {
+      if (!worker) return;
+      worker.addEventListener('statechange', () => {
+        if (worker.state === 'activated' && navigator.serviceWorker.controller) {
+          if (!isUserBusy()) window.location.reload();
+        }
       });
+    };
+
+    navigator.serviceWorker.ready.then((reg) => {
+      registration = reg;
+      reg.addEventListener('updatefound', () => watchInstalling(reg.installing));
+      // If an update was already waiting when the page loaded (PWA reopened
+      // after a deploy that finished while the app was backgrounded).
+      if (reg.waiting && navigator.serviceWorker.controller && !isUserBusy()) {
+        window.location.reload();
+      }
     });
+
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      registration?.update().catch(() => {});
+    };
+
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
   }, []);
 }
 
@@ -160,6 +237,7 @@ export default function ClientProviders({
   const user = useAuthStore((state) => state.user);
   useVisualViewportHeight();
   useServiceWorkerUpdate();
+  useChunkErrorRecovery();
 
   return (
     <AuthProvider>

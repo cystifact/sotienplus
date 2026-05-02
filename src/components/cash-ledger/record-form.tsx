@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -58,6 +58,16 @@ export function RecordForm({
   } = useRecordForm({ editRecord, defaultDate, open, onOpenChange, canEdit });
 
   const scrollRef = useScrollOnFocus<HTMLDivElement>();
+  const prevRowCountRef = useRef(state.rows.length);
+
+  // Auto-scroll to bottom when a new row is added
+  useEffect(() => {
+    if (state.rows.length > prevRowCountRef.current && scrollRef.current) {
+      const el = scrollRef.current;
+      setTimeout(() => el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' }), 50);
+    }
+    prevRowCountRef.current = state.rows.length;
+  }, [state.rows.length]);
 
   const handleUpdate = useCallback(
     (rowId: string, field: 'customerName' | 'amount' | 'notes', value: string | number) => {
@@ -107,7 +117,7 @@ export function RecordForm({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl max-h-[calc(var(--visual-vh,100vh)-1rem)] sm:max-h-[90vh] overflow-hidden flex flex-col w-[calc(100%-1rem)] sm:w-full rounded-lg p-0" onOpenAutoFocus={(e) => e.preventDefault()}>
+      <DialogContent className="max-w-2xl max-h-[calc(var(--visual-vh,100vh)-1rem)] min-h-[calc(var(--keyboard-active,0)*(var(--visual-vh,100vh)-1rem))] sm:max-h-[90vh] sm:min-h-0 overflow-hidden flex flex-col w-[calc(100%-1rem)] sm:w-full rounded-lg p-0 top-[calc(var(--visual-vh-top,0px)+var(--visual-vh,100vh)/2)]" onOpenAutoFocus={(e) => e.preventDefault()}>
         {/* Header */}
         <DialogHeader className="px-4 pt-4 pb-0 sm:px-6 sm:pt-6">
           <div className="flex items-center justify-between">
@@ -160,9 +170,9 @@ export function RecordForm({
 
           {/* Shared fields - fixed */}
           <div className="px-4 pt-3 pb-2 space-y-3 sm:px-6">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 gap-3">
               {/* Date */}
-              <div className="space-y-1.5 min-w-0 max-w-[200px]">
+              <div className="space-y-1.5 min-w-0">
                 <Label htmlFor="date" className="text-xs">Ngày</Label>
                 <ViDateInput
                   id="date"
@@ -207,19 +217,6 @@ export function RecordForm({
                 onAcknowledgeNearDuplicate={handleAcknowledgeNearDuplicate}
               />
             ))}
-
-            {/* Add row button */}
-            {!isEditMode && !isViewOnly && state.rows.length < MAX_ROWS && (
-              <Button
-                type="button"
-                variant="secondary"
-                className="w-full h-11 text-sm border border-dashed border-primary/30"
-                onClick={handleAddRow}
-              >
-                <Plus className="w-4 h-4 mr-1.5" />
-                Thêm dòng
-              </Button>
-            )}
           </div>
 
           {/* Footer - fixed */}
@@ -238,6 +235,17 @@ export function RecordForm({
                 >
                   <Trash2 className="h-4 w-4 mr-1" />
                   Xóa
+                </Button>
+              )}
+              {!isEditMode && !isViewOnly && state.rows.length < MAX_ROWS && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleAddRow}
+                >
+                  <Plus className="h-4 w-4 mr-1" />
+                  Thêm dòng
                 </Button>
               )}
               <div className="flex-1" />

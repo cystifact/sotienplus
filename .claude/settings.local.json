@@ -31,7 +31,11 @@
       "Bash(python:*)",
       "Bash(python3:*)",
       "Bash(node -e:*)",
-      "Bash(powershell:*)"
+      "Bash(powershell:*)",
+      "PowerShell(if \\(Test-Path \"$env:APPDATA\\\\npm\"\\) { Get-ChildItem \"$env:APPDATA\\\\npm\" -Name | Select-Object -First 30 } else { \"npm dir not found at $env:APPDATA\\\\npm\" }; \"---\"; if \\(Test-Path \"$env:APPDATA\\\\npm\\\\node_modules\"\\) { Get-ChildItem \"$env:APPDATA\\\\npm\\\\node_modules\" -Name | Select-Object -First 30 } else { \"no global node_modules\" })",
+      "PowerShell(firebase --version)",
+      "PowerShell(firebase projects:list 2>&1)",
+      "PowerShell($conn = Get-NetTCPConnection -LocalPort 3009 -State Listen -ErrorAction SilentlyContinue; if \\($conn\\) { \"running pid=$\\($conn.OwningProcess\\)\" } else { \"free\" })"
     ]
   }
 }

@@ -82,7 +82,7 @@ export function ExpenseForm({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl max-h-[calc(var(--visual-vh,100vh)-1rem)] sm:max-h-[90vh] overflow-hidden flex flex-col w-[calc(100%-1rem)] sm:w-full rounded-lg p-0" onOpenAutoFocus={(e) => e.preventDefault()}>
+      <DialogContent className="max-w-2xl max-h-[calc(var(--visual-vh,100vh)-1rem)] min-h-[calc(var(--keyboard-active,0)*(var(--visual-vh,100vh)-1rem))] sm:max-h-[90vh] sm:min-h-0 overflow-hidden flex flex-col w-[calc(100%-1rem)] sm:w-full rounded-lg p-0 top-[calc(var(--visual-vh-top,0px)+var(--visual-vh,100vh)/2)]" onOpenAutoFocus={(e) => e.preventDefault()}>
         {/* Header */}
         <DialogHeader className="px-4 pt-4 pb-0 sm:px-6 sm:pt-6">
           <div className="flex items-center justify-between">

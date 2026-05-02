@@ -112,9 +112,6 @@ export default function LedgerPage() {
   const { data: records, isLoading, isFetching, isError, error } = trpc.cashRecords.list.useQuery(queryParams, {
     enabled: !!dateRange.from && !!dateRange.to,
     placeholderData: (previousData) => previousData,
-    refetchOnMount: true,
-    refetchOnWindowFocus: true,
-    staleTime: 0,
     refetchInterval: (query) => {
       const data = query.state.data as any[] | undefined;
       if (!data) return false;
