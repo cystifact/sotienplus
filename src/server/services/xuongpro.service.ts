@@ -187,3 +187,11 @@ export async function deletePayment(externalRef: string): Promise<{ deleted: boo
 export function isNotFound(error: unknown): boolean {
   return !!error && typeof error === 'object' && (error as { status?: number }).status === 404;
 }
+
+/**
+ * 410 means XuongPro is refusing to create a payment because the expense was already deleted
+ * (its tombstone is in place). Retrying will never succeed, and nothing needs to be cleaned up.
+ */
+export function isGone(error: unknown): boolean {
+  return !!error && typeof error === 'object' && (error as { status?: number }).status === 410;
+}

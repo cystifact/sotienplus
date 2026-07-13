@@ -36,11 +36,14 @@ const updatePayment = vi.fn();
 const deletePayment = vi.fn();
 const isNotFound = vi.fn((e: unknown) => (e as { status?: number })?.status === 404);
 
+const isGone = vi.fn((e: unknown) => (e as { status?: number })?.status === 410);
+
 vi.mock('../xuongpro.service', () => ({
   createPayment: (...args: unknown[]) => createPayment(...args),
   updatePayment: (...args: unknown[]) => updatePayment(...args),
   deletePayment: (...args: unknown[]) => deletePayment(...args),
   isNotFound: (e: unknown) => isNotFound(e),
+  isGone: (e: unknown) => isGone(e),
 }));
 
 import { syncExpense, buildExternalRef } from '../xuongpro-sync.service';
@@ -53,6 +56,28 @@ describe('xuongpro-sync', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     isNotFound.mockImplementation((e: unknown) => (e as { status?: number })?.status === 404);
+    isGone.mockImplementation((e: unknown) => (e as { status?: number })?.status === 410);
+  });
+
+  it('stops retrying when XuongPro says the expense was already deleted (410)', async () => {
+    expenseDoc({
+      xpSyncAction: 'create',
+      xpSupplierId: 'SUP1',
+      date: '2026-07-01',
+      amount: 100_000,
+    });
+    createPayment.mockRejectedValue(
+      Object.assign(new Error('Phiếu chi đã bị xóa, không tạo phiếu thanh toán'), { status: 410 })
+    );
+
+    const result = await syncExpense('EXP1');
+
+    // Terminal, not a failure to retry forever: the tombstone means no payment exists and none
+    // should.
+    expect(result.ok).toBe(true);
+    expect(mockUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ xpSyncAction: null, xpStatus: null })
+    );
   });
 
   it('sends the expense id as the idempotency key so retries cannot double-pay', async () => {

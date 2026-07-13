@@ -31,10 +31,12 @@ const xpLinkInput = {
 
 /**
  * Cap on how many payments one request pushes inline. Each push is a cross-project HTTP call
- * with a 10s timeout, so a 50-row batch could otherwise sit well past the serverless limit.
- * The rest stay 'pending' and the cron sweep drains them.
+ * with a 10s timeout, so a large batch could otherwise outlive the serverless request — and a
+ * gateway timeout is worse than a slow sync: the user assumes the save failed, saves again, and
+ * the second attempt is a genuinely new expense with a new externalRef, so the idempotency lock
+ * does not catch it and the supplier is paid twice. Keep this small; the sweep drains the rest.
  */
-const MAX_INLINE_SYNC = 10;
+const MAX_INLINE_SYNC = 3;
 
 /**
  * Mirroring an expense moves real money on the supplier ledger in another system, so it needs
@@ -496,13 +498,22 @@ export const expenseRecordsRouter = router({
         updateData.rpaProcessingBy = null;
         updateData.rpaProcessingAt = null;
       }
+      // The delete command is written together with the soft-delete, not after it. Queuing it
+      // afterwards means a crash in between leaves an expense marked deleted whose supplier
+      // payment lives on in XuongPro with nothing left to retry it.
+      const mustRetirePayment = !!data.xpSupplierId;
+      if (mustRetirePayment) {
+        updateData.xpSyncAction = 'delete';
+        updateData.xpStatus = 'pending';
+        updateData.xpError = null;
+        updateData.xpRetryCount = 0;
+        updateData.xpQueuedAt = FieldValue.serverTimestamp();
+      }
+
       await db.collection('expense_records').doc(input.id).update(updateData);
 
-      // Deleting the expense must retire its supplier payment, otherwise XuongPro keeps a debt
-      // deduction for money the books no longer say was spent. Queue-first so a XuongPro outage
-      // leaves a retryable command rather than silently skipping the deletion.
-      if (data.xpSupplierId) {
-        await queueAndSync(input.id, 'delete');
+      if (mustRetirePayment) {
+        await syncExpense(input.id);
       }
 
       return { success: true };

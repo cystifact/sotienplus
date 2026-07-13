@@ -110,6 +110,20 @@ export async function syncExpense(expenseId: string): Promise<{ ok: boolean; err
     await markSuccess(ref, action, result.paymentId, result.code);
     return { ok: true };
   } catch (error) {
+    if (xuongpro.isGone(error)) {
+      // XuongPro refused because the expense was already deleted there. There is nothing to
+      // create and nothing to clean up — retrying forever would just fill the queue.
+      await finishIfStillCurrent(ref, action, {
+        xpSyncAction: null,
+        xpStatus: null,
+        xpError: null,
+        xpPaymentId: null,
+        xpPaymentCode: null,
+        xpSyncAt: FieldValue.serverTimestamp(),
+      });
+      return { ok: true };
+    }
+
     const message = error instanceof Error ? error.message : 'Lỗi không xác định';
     await ref.update({
       xpStatus: 'failed',
@@ -179,7 +193,10 @@ async function finishIfStillCurrent(
  * write per second, and a batch of expenses for the same supplier all hit
  * `suppliers/{id}.totalDebt`. Firing them in parallel just makes them contend.
  */
-export async function syncPending(limit = 50): Promise<{ processed: number; failed: number }> {
+export async function syncPending(
+  limit = 50,
+  timeBudgetMs = 45_000
+): Promise<{ processed: number; failed: number; remaining: number }> {
   const db = getAdminDb();
   const snap = await db
     .collection('expense_records')
@@ -188,14 +205,21 @@ export async function syncPending(limit = 50): Promise<{ processed: number; fail
     .limit(limit)
     .get();
 
+  const startedAt = Date.now();
   let processed = 0;
   let failed = 0;
+
   for (const doc of snap.docs) {
+    // Stop before the platform kills us mid-item. A few slow items must not starve the rest of
+    // the queue forever: whatever is left keeps its pending command for the next run.
+    if (Date.now() - startedAt > timeBudgetMs) break;
+
     const result = await syncExpense(doc.id);
     processed++;
     if (!result.ok) failed++;
   }
-  return { processed, failed };
+
+  return { processed, failed, remaining: snap.size - processed };
 }
 
 /** Queue a command and immediately attempt it. Used by the tRPC mutations. */
