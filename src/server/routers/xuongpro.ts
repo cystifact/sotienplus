@@ -3,7 +3,7 @@ import { router, protectedProcedure, requirePermission } from '../trpc';
 import { getAdminDb } from '@/lib/firebase-admin';
 import { FieldValue } from 'firebase-admin/firestore';
 import { TRPCError } from '@trpc/server';
-import { listSuppliers, getXuongProConfig } from '../services/xuongpro.service';
+import { listSuppliers, getXuongProConfig, clearConfigCache } from '../services/xuongpro.service';
 
 /**
  * Supplier list cache. Suppliers change rarely and the picker is opened on every expense row,
@@ -67,6 +67,7 @@ export const xuongproRouter = router({
         { merge: true }
       );
       suppliersCache = null;
+      clearConfigCache();
       return { success: true };
     }),
 });

@@ -41,18 +41,38 @@ export interface CreatePaymentResult {
   duplicate: boolean;
 }
 
+/**
+ * Config is read once per outbound call, and the retry sweep makes up to 50 of those in a loop —
+ * without this cache that is 50 identical Firestore reads of a document that changes maybe once
+ * a month.
+ */
+const CONFIG_TTL_MS = 60_000;
+let configCache: { at: number; value: XuongProConfig } | null = null;
+
+export function clearConfigCache(): void {
+  configCache = null;
+}
+
 export async function getXuongProConfig(): Promise<XuongProConfig> {
+  if (configCache && Date.now() - configCache.at < CONFIG_TTL_MS) {
+    return configCache.value;
+  }
+
   const db = getAdminDb();
   const doc = await db.collection('settings').doc('xuongpro').get();
-  if (!doc.exists) {
-    return { enabled: false, webhookBaseUrl: '', linkedExpenseTypeIds: [] };
-  }
-  const data = doc.data()!;
-  return {
-    enabled: !!data.enabled,
-    webhookBaseUrl: data.webhookBaseUrl || '',
-    linkedExpenseTypeIds: Array.isArray(data.linkedExpenseTypeIds) ? data.linkedExpenseTypeIds : [],
-  };
+
+  const value: XuongProConfig = doc.exists
+    ? {
+        enabled: !!doc.data()!.enabled,
+        webhookBaseUrl: doc.data()!.webhookBaseUrl || '',
+        linkedExpenseTypeIds: Array.isArray(doc.data()!.linkedExpenseTypeIds)
+          ? doc.data()!.linkedExpenseTypeIds
+          : [],
+      }
+    : { enabled: false, webhookBaseUrl: '', linkedExpenseTypeIds: [] };
+
+  configCache = { at: Date.now(), value };
+  return value;
 }
 
 function getSecret(): string {

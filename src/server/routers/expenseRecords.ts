@@ -29,6 +29,21 @@ const xpLinkInput = {
   xpMethod: z.enum(['cash', 'transfer']).optional(),
 };
 
+/**
+ * Cap on how many payments one request pushes inline. Each push is a cross-project HTTP call
+ * with a 10s timeout, so a 50-row batch could otherwise sit well past the serverless limit.
+ * The rest stay 'pending' and the cron sweep drains them.
+ */
+const MAX_INLINE_SYNC = 10;
+
+/**
+ * Mirroring an expense moves real money on the supplier ledger in another system, so it needs
+ * its own permission — plain `expenses.create` must not be enough to write XuongPro debt.
+ */
+function canLinkXuongProFor(ctx: { permissions: Parameters<typeof hasPermission>[0]; userData?: { role?: string } | null }): boolean {
+  return ctx.userData?.role === 'admin' || hasPermission(ctx.permissions, 'expenses', 'xp_sync');
+}
+
 /** Get today's date in Vietnam timezone (server-side, timezone-safe) */
 function getVietnamToday(): string {
   return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' });
@@ -127,11 +142,18 @@ export const expenseRecordsRouter = router({
       const now = FieldValue.serverTimestamp();
       const isImported = input.importedFromExcel || false;
 
+      const linkToXuongPro = !!input.xpSupplierId && canLinkXuongProFor(ctx);
+
       const docRef = await db.collection('expense_records').add({
         ...EMPTY_XP_FIELDS,
-        xpSupplierId: input.xpSupplierId || null,
-        xpSupplierName: input.xpSupplierName || null,
-        xpMethod: input.xpMethod || null,
+        xpSupplierId: linkToXuongPro ? input.xpSupplierId : null,
+        xpSupplierName: linkToXuongPro ? input.xpSupplierName || null : null,
+        xpMethod: linkToXuongPro ? input.xpMethod || 'transfer' : null,
+        // Written with the expense itself, not queued afterwards: a crash in between would
+        // leave a linked expense whose payment is never created and never retried.
+        xpSyncAction: linkToXuongPro ? 'create' : null,
+        xpStatus: linkToXuongPro ? 'pending' : null,
+        xpQueuedAt: linkToXuongPro ? now : null,
         date: input.date,
         expenseTypeId: input.expenseTypeId || null,
         expenseTypeName: input.expenseTypeName,
@@ -165,8 +187,8 @@ export const expenseRecordsRouter = router({
 
       // A XuongPro outage must never block expense entry — syncExpense records the failure on
       // the doc (badge + retry sweep pick it up) instead of throwing.
-      if (input.xpSupplierId) {
-        await queueAndSync(docRef.id, 'create');
+      if (linkToXuongPro) {
+        await syncExpense(docRef.id);
       }
 
       return { id: docRef.id };
@@ -194,17 +216,25 @@ export const expenseRecordsRouter = router({
       const db = getAdminDb();
       const batch = db.batch();
       const now = FieldValue.serverTimestamp();
+      const canLinkXuongPro = canLinkXuongProFor(ctx);
 
       const ids: string[] = [];
       const linkedIds: string[] = [];
       for (let i = 0; i < input.records.length; i++) {
         const record = input.records[i];
         const docRef = db.collection('expense_records').doc();
+        const linkToXuongPro = !!record.xpSupplierId && canLinkXuongPro;
         batch.set(docRef, {
           ...EMPTY_XP_FIELDS,
-          xpSupplierId: record.xpSupplierId || null,
-          xpSupplierName: record.xpSupplierName || null,
-          xpMethod: record.xpMethod || null,
+          xpSupplierId: linkToXuongPro ? record.xpSupplierId : null,
+          xpSupplierName: linkToXuongPro ? record.xpSupplierName || null : null,
+          xpMethod: linkToXuongPro ? record.xpMethod || 'transfer' : null,
+          // The command is written in the SAME batch as the expense. Queuing it afterwards
+          // would leave a linked expense with no retryable command if the process died in
+          // between — the payment would silently never be created.
+          xpSyncAction: linkToXuongPro ? 'create' : null,
+          xpStatus: linkToXuongPro ? 'pending' : null,
+          xpQueuedAt: linkToXuongPro ? now : null,
           date: input.date,
           expenseTypeId: record.expenseTypeId || null,
           expenseTypeName: record.expenseTypeName,
@@ -236,18 +266,21 @@ export const expenseRecordsRouter = router({
           deletedAt: null,
         });
         ids.push(docRef.id);
+        if (linkToXuongPro) linkedIds.push(docRef.id);
       }
 
       await batch.commit();
 
       // Sequential, not Promise.all: rows in one batch usually share a supplier, and every
-      // payment writes that supplier's totalDebt document. Firestore caps a single document
-      // at ~1 write/sec, so firing them together just makes them contend and time out.
-      for (const id of linkedIds) {
-        await queueAndSync(id, 'create');
+      // payment writes that supplier's totalDebt document, which Firestore caps at ~1 write/sec.
+      // Only the first few are pushed inline so a 50-row batch cannot hold the request open past
+      // the serverless timeout; anything left keeps its 'pending' command and the cron sweep
+      // finishes the job.
+      for (const id of linkedIds.slice(0, MAX_INLINE_SYNC)) {
+        await syncExpense(id);
       }
 
-      return { ids };
+      return { ids, xpQueued: linkedIds.length, xpDeferred: Math.max(0, linkedIds.length - MAX_INLINE_SYNC) };
     }),
 
   importFromExcel: protectedProcedure
@@ -376,29 +409,44 @@ export const expenseRecordsRouter = router({
       }
 
       // --- XuongPro supplier payment mirror ---
+      const canLinkXuongPro = canLinkXuongProFor(ctx);
       const oldSupplierId: string | null = existing?.xpSupplierId ?? null;
-      const newSupplierId =
+      const requestedSupplierId =
         updateData.xpSupplierId === undefined ? oldSupplierId : updateData.xpSupplierId || null;
-      const hasMirror = !!existing?.xpPaymentId || existing?.xpStatus === 'failed';
+      // Without the permission, leave the existing link exactly as it is rather than letting the
+      // caller add, retarget, or drop a supplier payment through the ordinary edit form.
+      const newSupplierId = canLinkXuongPro ? requestedSupplierId : oldSupplierId;
+      const hasMirror = !!existing?.xpPaymentId;
 
-      if (updateData.xpSupplierId !== undefined) {
+      if (canLinkXuongPro && updateData.xpSupplierId !== undefined) {
         firestoreUpdate.xpSupplierId = newSupplierId;
         firestoreUpdate.xpSupplierName = updateData.xpSupplierName || null;
       }
-      if (updateData.xpMethod !== undefined) firestoreUpdate.xpMethod = updateData.xpMethod || null;
+      if (canLinkXuongPro && updateData.xpMethod !== undefined) {
+        firestoreUpdate.xpMethod = updateData.xpMethod || null;
+      }
 
       let xpAction: 'create' | 'update' | 'delete' | null = null;
+      const switchingSupplier = !!oldSupplierId && !!newSupplierId && oldSupplierId !== newSupplierId;
 
-      if (oldSupplierId && !newSupplierId) {
-        // Supplier cleared — the mirrored payment must go, or XuongPro keeps crediting a debt
-        // that this expense no longer represents.
-        xpAction = 'delete';
-      } else if (oldSupplierId && newSupplierId && oldSupplierId !== newSupplierId) {
-        // Re-pointed at a different supplier. Retire the old mirror first, then create a fresh
-        // one under a new externalRef so it does not collide with the old idempotency lock.
-        await queueAndSync(id, 'delete');
+      if (switchingSupplier) {
+        // Retire the old mirror BEFORE creating the new one. If the retirement fails, do not
+        // create the replacement: XuongPro would then hold two payments for one expense and
+        // deduct the debt twice. Leave the pending delete for the retry sweep instead.
+        const retired = await queueAndSync(id, 'delete');
+        if (!retired.ok) {
+          await db.collection('expense_records').doc(id).update(firestoreUpdate);
+          throw new TRPCError({
+            code: 'BAD_GATEWAY',
+            message: `Không xóa được phiếu thanh toán cũ bên XuongPro (${retired.error}). Chưa đổi nhà cung cấp — hệ thống sẽ tự thử lại.`,
+          });
+        }
         firestoreUpdate.xpRefSeq = (existing?.xpRefSeq ?? 0) + 1;
         xpAction = 'create';
+      } else if (oldSupplierId && !newSupplierId) {
+        // Supplier cleared — the mirrored payment must go, or XuongPro keeps deducting debt for
+        // an expense that no longer claims to have paid this supplier.
+        xpAction = 'delete';
       } else if (newSupplierId) {
         xpAction = hasMirror ? 'update' : 'create';
       }

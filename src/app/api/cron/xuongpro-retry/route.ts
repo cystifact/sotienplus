@@ -1,5 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { timingSafeEqual } from 'crypto';
 import { syncPending } from '@/server/services/xuongpro-sync.service';
+
+function secretMatches(provided: string | null, expected: string): boolean {
+  if (!provided) return false;
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
 
 /**
  * Safety net for expenses whose XuongPro payment never landed (outage, timeout, bad config).
@@ -10,7 +19,7 @@ import { syncPending } from '@/server/services/xuongpro-sync.service';
  */
 export async function POST(request: NextRequest) {
   const secret = process.env.CRON_SECRET;
-  if (!secret || request.headers.get('x-cron-secret') !== secret) {
+  if (!secret || !secretMatches(request.headers.get('x-cron-secret'), secret)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 

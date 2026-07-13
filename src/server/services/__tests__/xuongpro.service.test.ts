@@ -9,7 +9,13 @@ vi.mock('@/lib/firebase-admin', () => ({
   }),
 }));
 
-import { createPayment, deletePayment, listSuppliers, isNotFound } from '../xuongpro.service';
+import {
+  createPayment,
+  deletePayment,
+  listSuppliers,
+  isNotFound,
+  clearConfigCache,
+} from '../xuongpro.service';
 
 const SECRET = 'test-secret';
 
@@ -27,6 +33,9 @@ function configured(enabled = true) {
 describe('xuongpro adapter', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // The config is cached for a minute, so without this a test that flips `enabled` would
+    // still see the previous test's value.
+    clearConfigCache();
     process.env.XUONGPRO_WEBHOOK_SECRET = SECRET;
     configured();
   });

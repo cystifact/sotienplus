@@ -167,6 +167,42 @@ describe('xuongpro-sync', () => {
     expect(buildExternalRef('EXP1', 1)).toBe('EXP1:1');
   });
 
+  it('treats a 409 (payment still being processed) as a failure, not a success', async () => {
+    // XuongPro returns 409 when the idempotency lock is held but carries no payment yet.
+    // Marking that as success would leave the expense claiming a payment that may not exist.
+    expenseDoc({
+      xpSyncAction: 'create',
+      xpSupplierId: 'SUP1',
+      date: '2026-07-01',
+      amount: 200_000,
+    });
+    createPayment.mockRejectedValue(
+      Object.assign(new Error('Phiếu thanh toán đang được xử lý, sẽ thử lại sau'), { status: 409 })
+    );
+
+    const result = await syncExpense('EXP1');
+
+    expect(result.ok).toBe(false);
+    expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ xpStatus: 'failed' }));
+  });
+
+  it('reports the failure to the caller so a supplier switch can be aborted', async () => {
+    // The update mutation relies on this: if retiring the old supplier's payment fails, it must
+    // NOT go on to create the new one, or both suppliers end up with a deduction.
+    expenseDoc({
+      xpSyncAction: 'delete',
+      xpSupplierId: 'SUP1',
+      xpPaymentId: 'P1',
+      xpRefSeq: 0,
+    });
+    deletePayment.mockRejectedValue(new Error('XuongPro không phản hồi (quá 10 giây)'));
+
+    const result = await syncExpense('EXP1');
+
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain('không phản hồi');
+  });
+
   it('does nothing when there is no pending command', async () => {
     expenseDoc({ xpSyncAction: null, xpSupplierId: 'SUP1' });
 

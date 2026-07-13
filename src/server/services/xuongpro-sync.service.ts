@@ -170,7 +170,7 @@ export async function queueAndSync(
   expenseId: string,
   action: XpSyncAction,
   extra: Record<string, unknown> = {}
-): Promise<void> {
+): Promise<{ ok: boolean; error?: string }> {
   const db = getAdminDb();
   await db.collection('expense_records').doc(expenseId).update({
     xpSyncAction: action,
@@ -180,5 +180,5 @@ export async function queueAndSync(
     xpQueuedAt: FieldValue.serverTimestamp(),
     ...extra,
   });
-  await syncExpense(expenseId);
+  return syncExpense(expenseId);
 }
