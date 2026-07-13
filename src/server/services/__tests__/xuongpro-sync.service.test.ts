@@ -3,8 +3,21 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const mockUpdate = vi.fn();
 const mockGet = vi.fn();
 
+/**
+ * Stands in for Firestore's runTransaction. The real code re-reads the doc inside the
+ * transaction to confirm the command it just executed is still the pending one, so the fake
+ * has to serve the same snapshot and route tx.update back to mockUpdate.
+ */
+const runTransaction = vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+  fn({
+    get: async () => mockGet(),
+    update: (_ref: unknown, data: unknown) => mockUpdate(data),
+  })
+);
+
 vi.mock('@/lib/firebase-admin', () => ({
   getAdminDb: () => ({
+    runTransaction: (fn: (tx: unknown) => Promise<unknown>) => runTransaction(fn),
     collection: () => ({
       doc: () => ({ get: mockGet, update: mockUpdate }),
     }),
@@ -201,6 +214,35 @@ describe('xuongpro-sync', () => {
 
     expect(result.ok).toBe(false);
     expect(result.error).toContain('không phản hồi');
+  });
+
+  it('does not erase a newer command that arrived while the sync was in flight', async () => {
+    // Sync starts on 'create'. While XuongPro is working, the user deletes the expense, so
+    // 'delete' is now the pending command. Clearing xpSyncAction here would strand the payment
+    // in XuongPro with nothing left to remove it.
+    mockGet
+      .mockResolvedValueOnce({
+        exists: true,
+        data: () => ({
+          xpSyncAction: 'create',
+          xpSupplierId: 'SUP1',
+          date: '2026-07-01',
+          amount: 100_000,
+        }),
+      })
+      .mockResolvedValueOnce({
+        exists: true,
+        data: () => ({ xpSyncAction: 'delete' }),
+      });
+    createPayment.mockResolvedValue({ paymentId: 'P1', code: 'TT-00013', duplicate: false });
+
+    await syncExpense('EXP1');
+
+    // Only the payment identity is recorded; the pending 'delete' survives for the next sync.
+    expect(mockUpdate).toHaveBeenCalledWith({ xpPaymentId: 'P1', xpPaymentCode: 'TT-00013' });
+    expect(mockUpdate).not.toHaveBeenCalledWith(
+      expect.objectContaining({ xpSyncAction: null })
+    );
   });
 
   it('does nothing when there is no pending command', async () => {

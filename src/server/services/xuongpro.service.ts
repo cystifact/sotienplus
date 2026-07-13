@@ -75,6 +75,29 @@ export async function getXuongProConfig(): Promise<XuongProConfig> {
   return value;
 }
 
+/**
+ * The webhook URL is operator-configurable, and every call carries the shared secret. Without a
+ * check, anyone who can edit the setting could point it at a host they control and have the
+ * server hand over the secret. Only Google-hosted XuongPro endpoints over HTTPS are accepted.
+ */
+const ALLOWED_HOST_SUFFIXES = ['.cloudfunctions.net', '.run.app'];
+
+export function assertAllowedWebhookUrl(rawUrl: string): void {
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    throw new Error('Địa chỉ XuongPro không hợp lệ');
+  }
+
+  if (url.protocol !== 'https:') {
+    throw new Error('Địa chỉ XuongPro phải dùng https');
+  }
+  if (!ALLOWED_HOST_SUFFIXES.some((suffix) => url.hostname.endsWith(suffix))) {
+    throw new Error('Địa chỉ XuongPro phải là endpoint Cloud Functions của Google');
+  }
+}
+
 function getSecret(): string {
   const secret = process.env.XUONGPRO_WEBHOOK_SECRET;
   if (!secret) {
@@ -87,6 +110,7 @@ async function callXuongPro<T>(endpoint: string, body: Record<string, unknown>):
   const config = await getXuongProConfig();
   if (!config.enabled) throw new Error('Liên kết XuongPro đang tắt');
   if (!config.webhookBaseUrl) throw new Error('Chưa cấu hình địa chỉ XuongPro');
+  assertAllowedWebhookUrl(config.webhookBaseUrl);
 
   const secret = getSecret();
   const raw = JSON.stringify(body);

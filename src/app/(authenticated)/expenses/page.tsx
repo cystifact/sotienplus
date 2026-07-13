@@ -820,7 +820,9 @@ export default function ExpensesPage() {
                           variant="ghost"
                           size="sm"
                           className="h-5 px-1.5 text-xs text-red-600 hover:text-red-700"
-                          onClick={() => retryXuongProMutation.mutate({ ids: xpStats.failedIds })}
+                          // Capped server-side: each retry is a cross-project HTTP call, so the
+                          // rest are left to the scheduled sweep.
+                          onClick={() => retryXuongProMutation.mutate({ ids: xpStats.failedIds.slice(0, 10) })}
                           disabled={retryXuongProMutation.isPending}
                         >
                           <RotateCcw className="w-2.5 h-2.5 mr-0.5" />

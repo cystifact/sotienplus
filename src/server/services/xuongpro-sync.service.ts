@@ -67,7 +67,7 @@ export async function syncExpense(expenseId: string): Promise<{ ok: boolean; err
   try {
     if (action === 'delete') {
       await xuongpro.deletePayment(externalRef);
-      await ref.update({
+      await finishIfStillCurrent(ref, action, {
         xpSyncAction: null,
         xpStatus: null,
         xpError: null,
@@ -86,7 +86,7 @@ export async function syncExpense(expenseId: string): Promise<{ ok: boolean; err
           amount: data.amount,
           notes: buildNote(data),
         });
-        await markSuccess(ref, result.paymentId, result.code);
+        await markSuccess(ref, action, result.paymentId, result.code);
         return { ok: true };
       } catch (error) {
         // No mirror exists yet (e.g. the original create never landed). Create it instead of
@@ -107,7 +107,7 @@ export async function syncExpense(expenseId: string): Promise<{ ok: boolean; err
       method: data.xpMethod || 'transfer',
       notes: buildNote(data),
     });
-    await markSuccess(ref, result.paymentId, result.code);
+    await markSuccess(ref, action, result.paymentId, result.code);
     return { ok: true };
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Lỗi không xác định';
@@ -128,16 +128,49 @@ function buildNote(data: ExpenseXpFields): string | undefined {
 
 async function markSuccess(
   ref: FirebaseFirestore.DocumentReference,
+  action: XpSyncAction,
   paymentId: string,
   code: string
 ): Promise<void> {
-  await ref.update({
+  await finishIfStillCurrent(ref, action, {
     xpSyncAction: null,
     xpStatus: 'success',
     xpError: null,
     xpPaymentId: paymentId,
     xpPaymentCode: code,
     xpSyncAt: FieldValue.serverTimestamp(),
+  });
+}
+
+/**
+ * Clear the command only if it is still the one we just carried out.
+ *
+ * A sync can be slow, and the user may queue a newer command while it runs (edit an expense,
+ * then delete it). Blindly writing `xpSyncAction: null` on completion would erase that newer
+ * command, leaving a payment in XuongPro that nothing will ever go back and remove.
+ */
+async function finishIfStillCurrent(
+  ref: FirebaseFirestore.DocumentReference,
+  action: XpSyncAction,
+  updates: Record<string, unknown>
+): Promise<void> {
+  const db = getAdminDb();
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) return;
+
+    const current = (snap.data() as ExpenseXpFields).xpSyncAction;
+    if (current !== action) {
+      // A newer command landed while we were talking to XuongPro. Record the payment identity
+      // we learned, but leave the pending command alone for the next sync to handle.
+      const { xpPaymentId, xpPaymentCode } = updates as { xpPaymentId?: string; xpPaymentCode?: string };
+      if (xpPaymentId) {
+        tx.update(ref, { xpPaymentId, xpPaymentCode: xpPaymentCode ?? null });
+      }
+      return;
+    }
+
+    tx.update(ref, updates);
   });
 }
 

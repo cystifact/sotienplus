@@ -3,7 +3,12 @@ import { router, protectedProcedure, requirePermission } from '../trpc';
 import { getAdminDb } from '@/lib/firebase-admin';
 import { FieldValue } from 'firebase-admin/firestore';
 import { TRPCError } from '@trpc/server';
-import { listSuppliers, getXuongProConfig, clearConfigCache } from '../services/xuongpro.service';
+import {
+  listSuppliers,
+  getXuongProConfig,
+  clearConfigCache,
+  assertAllowedWebhookUrl,
+} from '../services/xuongpro.service';
 
 /**
  * Supplier list cache. Suppliers change rarely and the picker is opened on every expense row,
@@ -57,6 +62,19 @@ export const xuongproRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      // Reject a hostile URL at write time, not just at call time — the secret travels to
+      // whatever host this points at.
+      if (input.webhookBaseUrl) {
+        try {
+          assertAllowedWebhookUrl(input.webhookBaseUrl);
+        } catch (error) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: error instanceof Error ? error.message : 'Địa chỉ XuongPro không hợp lệ',
+          });
+        }
+      }
+
       const db = getAdminDb();
       await db.collection('settings').doc('xuongpro').set(
         {

@@ -435,6 +435,11 @@ export const expenseRecordsRouter = router({
         // deduct the debt twice. Leave the pending delete for the retry sweep instead.
         const retired = await queueAndSync(id, 'delete');
         if (!retired.ok) {
+          // Persist the non-supplier edits, but NOT the new supplier: pointing the expense at B
+          // while A's payment is still alive is how both suppliers end up with a deduction.
+          delete firestoreUpdate.xpSupplierId;
+          delete firestoreUpdate.xpSupplierName;
+          delete firestoreUpdate.xpMethod;
           await db.collection('expense_records').doc(id).update(firestoreUpdate);
           throw new TRPCError({
             code: 'BAD_GATEWAY',
@@ -506,11 +511,13 @@ export const expenseRecordsRouter = router({
   /** Re-run the queued XuongPro command for specific expenses (the "Thử lại" button). */
   retryXuongPro: protectedProcedure
     .use(requirePermission('expenses', 'xp_sync'))
-    .input(z.object({ ids: z.array(z.string()).min(1).max(50) }))
+    .input(z.object({ ids: z.array(z.string()).min(1).max(MAX_INLINE_SYNC) }))
     .mutation(async ({ input }) => {
       const db = getAdminDb();
       let succeeded = 0;
 
+      // Bounded by MAX_INLINE_SYNC: each id is a cross-project HTTP call with a 10s timeout, so
+      // an unbounded list would outlive the request.
       for (const id of input.ids) {
         const doc = await db.collection('expense_records').doc(id).get();
         if (!doc.exists) continue;
