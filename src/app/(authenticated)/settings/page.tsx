@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Users, UserCheck, RefreshCw, KeyRound, Receipt, Lock } from 'lucide-react';
+import { Users, UserCheck, RefreshCw, KeyRound, Receipt, Lock, Link2 } from 'lucide-react';
 import { useCurrentUserPermissions } from '@/hooks/use-current-user-permissions';
 
 const settingsLinks = [
@@ -43,6 +43,14 @@ const settingsLinks = [
     icon: RefreshCw,
     module: 'kiotviet',
     action: 'view',
+  },
+  {
+    title: 'Liên kết XuongPro',
+    description: 'Tự tạo phiếu thanh toán NCC bên XuongPro',
+    href: '/settings/xuongpro',
+    icon: Link2,
+    module: 'expenses',
+    action: 'xp_sync',
   },
   {
     title: 'Khóa sổ',

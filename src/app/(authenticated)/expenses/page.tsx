@@ -100,6 +100,7 @@ export default function ExpensesPage() {
   const canExport = hasPermission('expenses', 'export');
   const canImport = hasPermission('expenses', 'import');
   const canRpaSync = hasPermission('expenses', 'rpa_sync');
+  const canXpSync = hasPermission('expenses', 'xp_sync');
   const canSyncKiotViet = hasPermission('kiotviet', 'sync');
   const canDateFilter = hasPermission('expenses', 'date_filter');
 
@@ -250,6 +251,18 @@ export default function ExpensesPage() {
     onError: (err) => toast.error(err.message),
   });
 
+  const retryXuongProMutation = trpc.expenseRecords.retryXuongPro.useMutation({
+    onSuccess: (data) => {
+      utils.expenseRecords.list.invalidate();
+      if (data.succeeded === data.total) {
+        toast.success(`Đã tạo phiếu thanh toán XuongPro cho ${data.succeeded} phiếu chi`);
+      } else {
+        toast.warning(`Thành công ${data.succeeded}/${data.total} — số còn lại vẫn lỗi`);
+      }
+    },
+    onError: (err) => toast.error(err.message),
+  });
+
   const confirmCorrectedMutation = trpc.expenseRecords.confirmKiotVietCorrected.useMutation({
     onSuccess: () => {
       utils.expenseRecords.list.invalidate();
@@ -344,6 +357,21 @@ export default function ExpensesPage() {
     return { pending, processing, success, failed, needsCorrection, failedIds };
   }, [records]);
 
+  const xpStats = useMemo(() => {
+    const empty = { pending: 0, success: 0, failed: 0, failedIds: [] as string[] };
+    if (!records) return empty;
+    const failedIds: string[] = [];
+    let pending = 0, success = 0, failed = 0;
+    (records as any[]).forEach((r: any) => {
+      switch (r.xpStatus) {
+        case 'pending': pending++; break;
+        case 'success': success++; break;
+        case 'failed': failed++; failedIds.push(r.id); break;
+      }
+    });
+    return { pending, success, failed, failedIds };
+  }, [records]);
+
   // Client-side summary (works for both single day and range)
   const recordsSummary = useMemo(() => {
     if (!records || (records as any[]).length === 0) return null;
@@ -355,6 +383,53 @@ export default function ExpensesPage() {
       checkKiotVietCount: arr.filter((r) => r.checkKiotVietEntered || r.rpaStatus === 'success').length,
     };
   }, [records]);
+
+  const getXpStatusBadge = (record: any) => {
+    // Rows with no supplier link show nothing — most expenses are not supplier payments.
+    if (!record.xpStatus && !record.xpSupplierId) return null;
+
+    if (record.xpStatus === 'success') {
+      return (
+        <Badge
+          variant="outline"
+          className="whitespace-nowrap text-xs text-green-600 border-green-300"
+          title={record.xpSupplierName ? `NCC: ${record.xpSupplierName}` : undefined}
+        >
+          <CheckCircle2 className="w-2 h-2 mr-1" />
+          {record.xpPaymentCode || 'Đã tạo TT'}
+        </Badge>
+      );
+    }
+
+    if (record.xpStatus === 'failed') {
+      return (
+        <Badge
+          variant="outline"
+          className={cn('whitespace-nowrap text-xs text-red-600 border-red-300', canXpSync && 'cursor-pointer')}
+          title={record.xpError || undefined}
+          onClick={
+            canXpSync
+              ? () => retryXuongProMutation.mutate({ ids: [record.id] })
+              : undefined
+          }
+        >
+          <AlertCircle className="w-2 h-2 mr-1" />
+          XP lỗi
+        </Badge>
+      );
+    }
+
+    if (record.xpStatus === 'pending') {
+      return (
+        <Badge variant="outline" className="whitespace-nowrap text-xs text-yellow-600 border-yellow-300">
+          <Circle className="w-2 h-2 mr-1 fill-yellow-500" />
+          Chờ tạo TT
+        </Badge>
+      );
+    }
+
+    return null;
+  };
 
   const getRpaStatusBadge = (record: any) => {
     if (record.rpaNeedsKiotVietCorrection && !record.rpaKiotVietCorrected) {
@@ -718,6 +793,47 @@ export default function ExpensesPage() {
             </Card>
           )}
 
+          {/* XuongPro supplier-payment status */}
+          {(xpStats.pending > 0 || xpStats.success > 0 || xpStats.failed > 0) && (
+            <Card className="border-dashed">
+              <CardContent className="py-2 px-4">
+                <div className="flex flex-wrap items-center gap-3 text-xs">
+                  <span className="text-muted-foreground font-medium">XuongPro:</span>
+                  {xpStats.success > 0 && (
+                    <span className="flex items-center gap-1 text-green-600">
+                      <CheckCircle2 className="w-2 h-2" />
+                      Đã tạo TT: {xpStats.success}
+                    </span>
+                  )}
+                  {xpStats.pending > 0 && (
+                    <span className="flex items-center gap-1 text-yellow-600">
+                      <Circle className="w-2 h-2 fill-yellow-500" />
+                      Chờ tạo: {xpStats.pending}
+                    </span>
+                  )}
+                  {xpStats.failed > 0 && (
+                    <span className="flex items-center gap-1 text-red-600">
+                      <AlertCircle className="w-2 h-2" />
+                      Lỗi: {xpStats.failed}
+                      {canXpSync && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-5 px-1.5 text-xs text-red-600 hover:text-red-700"
+                          onClick={() => retryXuongProMutation.mutate({ ids: xpStats.failedIds })}
+                          disabled={retryXuongProMutation.isPending}
+                        >
+                          <RotateCcw className="w-2.5 h-2.5 mr-0.5" />
+                          Thử lại
+                        </Button>
+                      )}
+                    </span>
+                  )}
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
           {/* Records */}
           {isFetching && !isLoading && (
             <div className="h-0.5 w-full bg-primary/20 rounded overflow-hidden mb-2">
@@ -767,6 +883,7 @@ export default function ExpensesPage() {
                       <TableHead className="font-semibold text-right">Số tiền</TableHead>
                       <TableHead className="font-semibold">Ng. tạo</TableHead>
                       <TableHead className="font-semibold text-center w-24">KiotViet</TableHead>
+                      <TableHead className="font-semibold text-center w-28">XuongPro</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -808,6 +925,9 @@ export default function ExpensesPage() {
                               }
                             />
                           )}
+                        </TableCell>
+                        <TableCell className="text-center" onClick={(e) => e.stopPropagation()}>
+                          {getXpStatusBadge(record)}
                         </TableCell>
                       </TableRow>
                     ))}

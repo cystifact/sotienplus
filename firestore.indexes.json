@@ -1,6 +1,14 @@
 {
   "indexes": [
     {
+      "collectionGroup": "expense_records",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "xpStatus", "order": "ASCENDING" },
+        { "fieldPath": "xpRetryCount", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "customers",
       "queryScope": "COLLECTION",
       "fields": [

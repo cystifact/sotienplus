@@ -13,6 +13,9 @@ export interface ExpenseBatchRow {
   expenseTypeName: string;
   amount: number;
   notes: string;
+  /** XuongPro supplier to mirror this row to as a TT payment. Empty = no link. */
+  xpSupplierId: string;
+  xpMethod: 'cash' | 'transfer';
   errors: Record<string, string>;
   duplicateWarning: { id: string; createdByName: string }[] | null;
   duplicateAcknowledged: boolean;
@@ -28,6 +31,8 @@ type FormAction =
   | { type: 'ADD_ROW' }
   | { type: 'REMOVE_ROW'; rowId: string }
   | { type: 'UPDATE_ROW'; rowId: string; field: 'expenseTypeName' | 'amount' | 'notes'; value: string | number }
+  | { type: 'SET_ROW_SUPPLIER'; rowId: string; xpSupplierId: string }
+  | { type: 'SET_ROW_METHOD'; rowId: string; xpMethod: 'cash' | 'transfer' }
   | { type: 'SET_EXPENSE_TYPE'; rowId: string; expenseTypeId: string; expenseTypeName: string }
   | { type: 'SET_ROW_ERRORS'; errors: { rowId: string; errors: Record<string, string> }[] }
   | { type: 'SET_ROW_DUPLICATE'; rowId: string; duplicates: { id: string; createdByName: string }[] }
@@ -46,6 +51,8 @@ function createEmptyRow(): ExpenseBatchRow {
     expenseTypeName: '',
     amount: 0,
     notes: '',
+    xpSupplierId: '',
+    xpMethod: 'transfer',
     errors: {},
     duplicateWarning: null,
     duplicateAcknowledged: false,
@@ -102,6 +109,22 @@ function formReducer(state: FormState, action: FormAction): FormState {
         ),
       };
 
+    case 'SET_ROW_SUPPLIER':
+      return {
+        ...state,
+        rows: state.rows.map((r) =>
+          r.id === action.rowId ? { ...r, xpSupplierId: action.xpSupplierId } : r
+        ),
+      };
+
+    case 'SET_ROW_METHOD':
+      return {
+        ...state,
+        rows: state.rows.map((r) =>
+          r.id === action.rowId ? { ...r, xpMethod: action.xpMethod } : r
+        ),
+      };
+
     case 'SET_ROW_ERRORS':
       return {
         ...state,
@@ -152,6 +175,8 @@ function formReducer(state: FormState, action: FormAction): FormState {
             expenseTypeName: action.record.expenseTypeName || '',
             amount: action.record.amount || 0,
             notes: action.record.notes || '',
+            xpSupplierId: action.record.xpSupplierId || '',
+            xpMethod: action.record.xpMethod || 'transfer',
             errors: {},
             duplicateWarning: null,
             duplicateAcknowledged: false,
@@ -192,6 +217,18 @@ export function useExpenseForm({
     enabled: open,
     staleTime: 10 * 60 * 1000,
   });
+
+  const { data: xpConfig } = trpc.xuongpro.getConfig.useQuery(undefined, {
+    enabled: open,
+    staleTime: 10 * 60 * 1000,
+  });
+
+  const xpEnabled = !!xpConfig?.enabled && (xpConfig?.linkedExpenseTypeIds?.length ?? 0) > 0;
+
+  const { data: xpSuppliers, isLoading: xpSuppliersLoading } = trpc.xuongpro.listSuppliers.useQuery(
+    undefined,
+    { enabled: open && xpEnabled, staleTime: 5 * 60 * 1000, retry: false }
+  );
 
   const bulkCreateMutation = trpc.expenseRecords.bulkCreate.useMutation({
     onSuccess: (data) => {
@@ -237,6 +274,23 @@ export function useExpenseForm({
       value: t.id,
     }));
   }, [expenseTypes]);
+
+  const xpSupplierOptions = useMemo(() => {
+    if (!xpSuppliers) return [];
+    return xpSuppliers.map((s) => ({ label: `${s.name} (${s.code})`, value: s.id }));
+  }, [xpSuppliers]);
+
+  /** Only the expense types configured in settings offer a supplier picker. */
+  const isLinkedType = useCallback(
+    (expenseTypeId: string) =>
+      xpEnabled && !!expenseTypeId && !!xpConfig?.linkedExpenseTypeIds.includes(expenseTypeId),
+    [xpEnabled, xpConfig]
+  );
+
+  const supplierNameOf = useCallback(
+    (supplierId: string) => xpSuppliers?.find((s) => s.id === supplierId)?.name || '',
+    [xpSuppliers]
+  );
 
   const totalAmount = useMemo(
     () => state.rows.reduce((sum, r) => sum + (r.amount || 0), 0),
@@ -299,12 +353,19 @@ export function useExpenseForm({
           return;
         }
 
+        // Always send the supplier field in edit mode — omitting it would read as "unchanged",
+        // so clearing the picker (or switching to an unlinked expense type) could never remove
+        // the mirrored payment.
+        const linked = isLinkedType(row.expenseTypeId) && !!row.xpSupplierId;
         updateMutation.mutate({
           id: editRecord.id,
           expenseTypeId: row.expenseTypeId || undefined,
           expenseTypeName: row.expenseTypeName.trim(),
           amount: row.amount,
           notes: row.notes.trim() || undefined,
+          xpSupplierId: linked ? row.xpSupplierId : '',
+          xpSupplierName: linked ? supplierNameOf(row.xpSupplierId) : '',
+          xpMethod: linked ? row.xpMethod : undefined,
         });
         return;
       }
@@ -346,15 +407,21 @@ export function useExpenseForm({
       // Submit
       bulkCreateMutation.mutate({
         date: state.date,
-        records: nonEmptyRows.map((r) => ({
-          expenseTypeId: r.expenseTypeId || undefined,
-          expenseTypeName: r.expenseTypeName.trim(),
-          amount: r.amount,
-          notes: r.notes.trim() || undefined,
-        })),
+        records: nonEmptyRows.map((r) => {
+          const linked = isLinkedType(r.expenseTypeId) && !!r.xpSupplierId;
+          return {
+            expenseTypeId: r.expenseTypeId || undefined,
+            expenseTypeName: r.expenseTypeName.trim(),
+            amount: r.amount,
+            notes: r.notes.trim() || undefined,
+            xpSupplierId: linked ? r.xpSupplierId : undefined,
+            xpSupplierName: linked ? supplierNameOf(r.xpSupplierId) : undefined,
+            xpMethod: linked ? r.xpMethod : undefined,
+          };
+        }),
       });
     },
-    [state, isEditMode, editRecord, bulkCreateMutation, updateMutation, utils]
+    [state, isEditMode, editRecord, bulkCreateMutation, updateMutation, utils, isLinkedType, supplierNameOf]
   );
 
   const isPending = bulkCreateMutation.isPending || updateMutation.isPending;
@@ -364,6 +431,9 @@ export function useExpenseForm({
     dispatch,
     expenseTypes,
     expenseTypeOptions,
+    xpSupplierOptions,
+    xpSuppliersLoading,
+    isLinkedType,
     totalAmount,
     validRowCount,
     isEditMode,

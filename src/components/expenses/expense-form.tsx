@@ -43,6 +43,9 @@ export function ExpenseForm({
     state,
     dispatch,
     expenseTypeOptions,
+    xpSupplierOptions,
+    xpSuppliersLoading,
+    isLinkedType,
     totalAmount,
     validRowCount,
     isEditMode,
@@ -65,6 +68,20 @@ export function ExpenseForm({
   const handleRemove = useCallback(
     (rowId: string) => {
       dispatch({ type: 'REMOVE_ROW', rowId });
+    },
+    [dispatch]
+  );
+
+  const handleSupplierChange = useCallback(
+    (rowId: string, xpSupplierId: string) => {
+      dispatch({ type: 'SET_ROW_SUPPLIER', rowId, xpSupplierId });
+    },
+    [dispatch]
+  );
+
+  const handleMethodChange = useCallback(
+    (rowId: string, xpMethod: 'cash' | 'transfer') => {
+      dispatch({ type: 'SET_ROW_METHOD', rowId, xpMethod });
     },
     [dispatch]
   );
@@ -165,6 +182,11 @@ export function ExpenseForm({
                 onAcknowledgeDuplicate={handleAcknowledgeDuplicate}
                 onAddRow={!isEditMode ? handleAddRow : undefined}
                 canAddRow={!isEditMode && !isViewOnly && state.rows.length < MAX_ROWS}
+                showSupplier={isLinkedType(row.expenseTypeId)}
+                supplierOptions={xpSupplierOptions}
+                suppliersLoading={xpSuppliersLoading}
+                onSupplierChange={handleSupplierChange}
+                onMethodChange={handleMethodChange}
               />
             ))}
 
