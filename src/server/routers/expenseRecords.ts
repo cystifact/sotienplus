@@ -437,15 +437,20 @@ export const expenseRecordsRouter = router({
         // deduct the debt twice. Leave the pending delete for the retry sweep instead.
         const retired = await queueAndSync(id, 'delete');
         if (!retired.ok) {
-          // Persist the non-supplier edits, but NOT the new supplier: pointing the expense at B
-          // while A's payment is still alive is how both suppliers end up with a deduction.
-          delete firestoreUpdate.xpSupplierId;
-          delete firestoreUpdate.xpSupplierName;
-          delete firestoreUpdate.xpMethod;
+          // The retirement is still queued and the sweep will eventually land it, so the old
+          // payment WILL disappear. The expense therefore must not keep pointing at supplier A
+          // (its debt would silently un-deduct) nor move to B (both suppliers deducted). Leave
+          // it unlinked and make the user re-pick, which re-enters the normal create path.
+          firestoreUpdate.xpSupplierId = null;
+          firestoreUpdate.xpSupplierName = null;
+          firestoreUpdate.xpMethod = null;
           await db.collection('expense_records').doc(id).update(firestoreUpdate);
           throw new TRPCError({
             code: 'BAD_GATEWAY',
-            message: `Không xóa được phiếu thanh toán cũ bên XuongPro (${retired.error}). Chưa đổi nhà cung cấp — hệ thống sẽ tự thử lại.`,
+            message:
+              `Không xóa được phiếu thanh toán cũ bên XuongPro (${retired.error}). ` +
+              `Hệ thống sẽ tự xóa lại; phiếu chi tạm thời bỏ liên kết nhà cung cấp — ` +
+              `vui lòng chọn lại nhà cung cấp sau khi XuongPro hoạt động trở lại.`,
           });
         }
         firestoreUpdate.xpRefSeq = (existing?.xpRefSeq ?? 0) + 1;
