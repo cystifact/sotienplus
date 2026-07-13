@@ -100,6 +100,21 @@ export interface ExpenseRecord {
   rpaOriginalExpenseTypeName?: string;
   rpaNeedsKiotVietCorrection?: boolean;
   rpaKiotVietCorrected?: boolean;
+  // XuongPro supplier-payment mirror. `xpSyncAction` is the command still owed to XuongPro —
+  // without it a retry cannot tell "failed while creating" from "failed while deleting".
+  xpSupplierId?: string | null;
+  xpSupplierName?: string | null;
+  xpMethod?: 'cash' | 'transfer' | null;
+  xpSyncAction?: 'create' | 'update' | 'delete' | null;
+  xpStatus?: 'pending' | 'success' | 'failed' | null;
+  xpError?: string | null;
+  xpPaymentId?: string | null;
+  xpPaymentCode?: string | null;
+  /** Bumped when the expense is re-pointed at a different supplier, to get a fresh externalRef. */
+  xpRefSeq?: number;
+  xpRetryCount?: number;
+  xpQueuedAt?: FirebaseFirestore.Timestamp | null;
+  xpSyncAt?: FirebaseFirestore.Timestamp | null;
   createdBy: string;
   createdByName: string;
   createdAt: FirebaseFirestore.Timestamp;

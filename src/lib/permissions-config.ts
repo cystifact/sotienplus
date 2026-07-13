@@ -50,6 +50,7 @@ export const AVAILABLE_PERMISSIONS: Omit<Permission, 'granted'>[] = [
   { module: 'expenses', action: 'export', label: 'Xuất Excel' },
   { module: 'expenses', action: 'import', label: 'Nhập Excel' },
   { module: 'expenses', action: 'rpa_sync', label: 'Đồng bộ KiotViet (RPA)' },
+  { module: 'expenses', action: 'xp_sync', label: 'Đồng bộ XuongPro (công nợ NCC)' },
   { module: 'expenses', action: 'date_filter', label: 'Đổi ngày / xem ngày khác' },
   { module: 'expenses', action: 'manage_types', label: 'Quản lý loại chi' },
 
@@ -72,7 +73,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
 
   manager: withGrants({
     ledger: ['view', 'create', 'edit', 'edit_any', 'delete', 'check', 'bulk_check', 'view_total', 'export', 'rpa_sync', 'date_filter'],
-    expenses: ['view', 'create', 'edit', 'delete', 'check', 'bulk_check', 'view_total', 'export', 'import', 'rpa_sync', 'date_filter', 'manage_types'],
+    expenses: ['view', 'create', 'edit', 'delete', 'check', 'bulk_check', 'view_total', 'export', 'import', 'rpa_sync', 'xp_sync', 'date_filter', 'manage_types'],
     collectors: ['view', 'create', 'edit', 'delete'],
     users: ['view'],
     kiotviet: [],

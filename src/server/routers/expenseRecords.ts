@@ -5,6 +5,29 @@ import { TRPCError } from '@trpc/server';
 import { FieldValue } from 'firebase-admin/firestore';
 import { hasPermission } from '../lib/permission-utils';
 import { enforcePeriodLock } from '../lib/period-lock';
+import { queueAndSync, syncExpense } from '../services/xuongpro-sync.service';
+
+/** Fields written on every expense so the XuongPro link starts from a known state. */
+const EMPTY_XP_FIELDS = {
+  xpSupplierId: null,
+  xpSupplierName: null,
+  xpMethod: null,
+  xpSyncAction: null,
+  xpStatus: null,
+  xpError: null,
+  xpPaymentId: null,
+  xpPaymentCode: null,
+  xpRefSeq: 0,
+  xpRetryCount: 0,
+  xpQueuedAt: null,
+  xpSyncAt: null,
+};
+
+const xpLinkInput = {
+  xpSupplierId: z.string().max(100).optional(),
+  xpSupplierName: z.string().max(200).optional(),
+  xpMethod: z.enum(['cash', 'transfer']).optional(),
+};
 
 /** Get today's date in Vietnam timezone (server-side, timezone-safe) */
 function getVietnamToday(): string {
@@ -94,6 +117,7 @@ export const expenseRecordsRouter = router({
         notes: z.string().max(500).optional(),
         importedFromExcel: z.boolean().optional(),
         importSource: z.string().max(200).optional(),
+        ...xpLinkInput,
       })
     )
     .mutation(async ({ ctx, input }) => {
@@ -104,6 +128,10 @@ export const expenseRecordsRouter = router({
       const isImported = input.importedFromExcel || false;
 
       const docRef = await db.collection('expense_records').add({
+        ...EMPTY_XP_FIELDS,
+        xpSupplierId: input.xpSupplierId || null,
+        xpSupplierName: input.xpSupplierName || null,
+        xpMethod: input.xpMethod || null,
         date: input.date,
         expenseTypeId: input.expenseTypeId || null,
         expenseTypeName: input.expenseTypeName,
@@ -135,6 +163,12 @@ export const expenseRecordsRouter = router({
         deletedAt: null,
       });
 
+      // A XuongPro outage must never block expense entry — syncExpense records the failure on
+      // the doc (badge + retry sweep pick it up) instead of throwing.
+      if (input.xpSupplierId) {
+        await queueAndSync(docRef.id, 'create');
+      }
+
       return { id: docRef.id };
     }),
 
@@ -149,6 +183,7 @@ export const expenseRecordsRouter = router({
             expenseTypeName: z.string().min(1).max(200),
             amount: z.number().int().positive(),
             notes: z.string().max(500).optional(),
+            ...xpLinkInput,
           })
         ).min(1).max(50),
       })
@@ -161,10 +196,15 @@ export const expenseRecordsRouter = router({
       const now = FieldValue.serverTimestamp();
 
       const ids: string[] = [];
+      const linkedIds: string[] = [];
       for (let i = 0; i < input.records.length; i++) {
         const record = input.records[i];
         const docRef = db.collection('expense_records').doc();
         batch.set(docRef, {
+          ...EMPTY_XP_FIELDS,
+          xpSupplierId: record.xpSupplierId || null,
+          xpSupplierName: record.xpSupplierName || null,
+          xpMethod: record.xpMethod || null,
           date: input.date,
           expenseTypeId: record.expenseTypeId || null,
           expenseTypeName: record.expenseTypeName,
@@ -199,6 +239,14 @@ export const expenseRecordsRouter = router({
       }
 
       await batch.commit();
+
+      // Sequential, not Promise.all: rows in one batch usually share a supplier, and every
+      // payment writes that supplier's totalDebt document. Firestore caps a single document
+      // at ~1 write/sec, so firing them together just makes them contend and time out.
+      for (const id of linkedIds) {
+        await queueAndSync(id, 'create');
+      }
+
       return { ids };
     }),
 
@@ -281,6 +329,7 @@ export const expenseRecordsRouter = router({
         expenseTypeName: z.string().min(1).max(200).optional(),
         amount: z.number().int().positive().optional(),
         notes: z.string().max(500).optional(),
+        ...xpLinkInput,
       })
     )
     .mutation(async ({ ctx, input }) => {
@@ -326,7 +375,48 @@ export const expenseRecordsRouter = router({
         firestoreUpdate.rpaNeedsKiotVietCorrection = true;
       }
 
+      // --- XuongPro supplier payment mirror ---
+      const oldSupplierId: string | null = existing?.xpSupplierId ?? null;
+      const newSupplierId =
+        updateData.xpSupplierId === undefined ? oldSupplierId : updateData.xpSupplierId || null;
+      const hasMirror = !!existing?.xpPaymentId || existing?.xpStatus === 'failed';
+
+      if (updateData.xpSupplierId !== undefined) {
+        firestoreUpdate.xpSupplierId = newSupplierId;
+        firestoreUpdate.xpSupplierName = updateData.xpSupplierName || null;
+      }
+      if (updateData.xpMethod !== undefined) firestoreUpdate.xpMethod = updateData.xpMethod || null;
+
+      let xpAction: 'create' | 'update' | 'delete' | null = null;
+
+      if (oldSupplierId && !newSupplierId) {
+        // Supplier cleared — the mirrored payment must go, or XuongPro keeps crediting a debt
+        // that this expense no longer represents.
+        xpAction = 'delete';
+      } else if (oldSupplierId && newSupplierId && oldSupplierId !== newSupplierId) {
+        // Re-pointed at a different supplier. Retire the old mirror first, then create a fresh
+        // one under a new externalRef so it does not collide with the old idempotency lock.
+        await queueAndSync(id, 'delete');
+        firestoreUpdate.xpRefSeq = (existing?.xpRefSeq ?? 0) + 1;
+        xpAction = 'create';
+      } else if (newSupplierId) {
+        xpAction = hasMirror ? 'update' : 'create';
+      }
+
+      if (xpAction) {
+        firestoreUpdate.xpSyncAction = xpAction;
+        firestoreUpdate.xpStatus = 'pending';
+        firestoreUpdate.xpError = null;
+        firestoreUpdate.xpRetryCount = 0;
+        firestoreUpdate.xpQueuedAt = FieldValue.serverTimestamp();
+      }
+
       await db.collection('expense_records').doc(id).update(firestoreUpdate);
+
+      if (xpAction) {
+        await syncExpense(id);
+      }
+
       return { success: true };
     }),
 
@@ -354,7 +444,43 @@ export const expenseRecordsRouter = router({
         updateData.rpaProcessingAt = null;
       }
       await db.collection('expense_records').doc(input.id).update(updateData);
+
+      // Deleting the expense must retire its supplier payment, otherwise XuongPro keeps a debt
+      // deduction for money the books no longer say was spent. Queue-first so a XuongPro outage
+      // leaves a retryable command rather than silently skipping the deletion.
+      if (data.xpSupplierId) {
+        await queueAndSync(input.id, 'delete');
+      }
+
       return { success: true };
+    }),
+
+  /** Re-run the queued XuongPro command for specific expenses (the "Thử lại" button). */
+  retryXuongPro: protectedProcedure
+    .use(requirePermission('expenses', 'xp_sync'))
+    .input(z.object({ ids: z.array(z.string()).min(1).max(50) }))
+    .mutation(async ({ input }) => {
+      const db = getAdminDb();
+      let succeeded = 0;
+
+      for (const id of input.ids) {
+        const doc = await db.collection('expense_records').doc(id).get();
+        if (!doc.exists) continue;
+        const data = doc.data()!;
+        if (!data.xpSyncAction && !data.xpSupplierId) continue;
+
+        await db.collection('expense_records').doc(id).update({
+          xpSyncAction: data.xpSyncAction || (data.xpPaymentId ? 'update' : 'create'),
+          xpStatus: 'pending',
+          xpError: null,
+          xpRetryCount: 0,
+          xpQueuedAt: FieldValue.serverTimestamp(),
+        });
+        const result = await syncExpense(id);
+        if (result.ok) succeeded++;
+      }
+
+      return { success: true, succeeded, total: input.ids.length };
     }),
 
   toggleCheck: protectedProcedure
