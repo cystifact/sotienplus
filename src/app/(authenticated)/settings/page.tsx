@@ -33,8 +33,7 @@ const settingsLinks = [
     description: 'Quản lý danh sách loại chi',
     href: '/settings/expense-types',
     icon: Receipt,
-    module: 'expenses',
-    action: 'manage_types',
+    adminOnly: true,
   },
   {
     title: 'KiotViet',

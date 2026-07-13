@@ -29,7 +29,7 @@ interface ExpenseTypeData {
 }
 
 export default function ExpenseTypesSettingsPage() {
-  const { hasPermission, isLoading } = useCurrentUserPermissions();
+  const { isAdmin, isLoading } = useCurrentUserPermissions();
 
   if (isLoading) {
     return (
@@ -39,7 +39,9 @@ export default function ExpenseTypesSettingsPage() {
     );
   }
 
-  if (!hasPermission('expenses', 'manage_types')) {
+  // Admin only. The expense types drive the KiotViet mapping and the XuongPro supplier link,
+  // so renaming or deleting one reaches further than this screen suggests.
+  if (!isAdmin) {
     return (
       <div className="text-center py-8 text-muted-foreground">
         Bạn không có quyền truy cập trang này.

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { router, protectedProcedure, requirePermission } from '../trpc';
+import { router, protectedProcedure, adminProcedure, requirePermission } from '../trpc';
 import { getAdminDb } from '@/lib/firebase-admin';
 import { TRPCError } from '@trpc/server';
 import { FieldValue } from 'firebase-admin/firestore';
@@ -19,8 +19,7 @@ export const expenseTypesRouter = router({
       }));
     }),
 
-  create: protectedProcedure
-    .use(requirePermission('expenses', 'manage_types'))
+  create: adminProcedure
     .input(
       z.object({
         name: z.string().min(1).max(200),
@@ -50,8 +49,7 @@ export const expenseTypesRouter = router({
       return { id: docRef.id };
     }),
 
-  update: protectedProcedure
-    .use(requirePermission('expenses', 'manage_types'))
+  update: adminProcedure
     .input(
       z.object({
         id: z.string(),
@@ -79,8 +77,7 @@ export const expenseTypesRouter = router({
       return { success: true };
     }),
 
-  delete: protectedProcedure
-    .use(requirePermission('expenses', 'manage_types'))
+  delete: adminProcedure
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
       const db = getAdminDb();
@@ -92,8 +89,7 @@ export const expenseTypesRouter = router({
       return { success: true };
     }),
 
-  reorder: protectedProcedure
-    .use(requirePermission('expenses', 'manage_types'))
+  reorder: adminProcedure
     .input(
       z.object({
         updates: z.array(
