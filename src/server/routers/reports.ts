@@ -774,18 +774,27 @@ async function maybeAutoSyncKiotViet(
   }
 }
 
-/** Parse KiotViet date string to 'YYYY-MM-DD' format */
+/**
+ * Parse a KiotViet date string to 'YYYY-MM-DD'.
+ *
+ * KiotViet sends local Vietnam time with no timezone marker ("2026-03-04T17:07:57.4470000").
+ * The previous version fed that to `new Date()` — which, on a UTC server, reads it as 17:07 UTC —
+ * and then shifted it into Asia/Ho_Chi_Minh, adding a further 7 hours. Anything from 17:00 onwards
+ * rolled over into the next day, so evening payments were filed a day late.
+ *
+ * The string already carries the right calendar day, so take it as written.
+ */
 function parseKiotVietDate(dateStr: string | undefined | null): string | null {
   if (!dateStr) return null;
+
+  const literal = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateStr);
+  if (literal) return `${literal[1]}-${literal[2]}-${literal[3]}`;
+
+  // Fallback for any other shape (e.g. "04/03/2026"): interpret in Vietnam time.
   try {
     const d = new Date(dateStr);
     if (isNaN(d.getTime())) return null;
-    // Convert to Vietnam timezone
-    const vn = new Date(d.toLocaleString('en-US', { timeZone: 'Asia/Ho_Chi_Minh' }));
-    const year = vn.getFullYear();
-    const month = String(vn.getMonth() + 1).padStart(2, '0');
-    const day = String(vn.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
+    return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' });
   } catch {
     return null;
   }
