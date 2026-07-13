@@ -140,9 +140,15 @@ function XuongProContent() {
               )}
               Kiểm tra kết nối
             </Button>
-            {suppliers && (
+            {suppliers && suppliers.length > 0 && (
               <span className="text-xs text-green-600">
                 Kết nối OK — {suppliers.length} nhà cung cấp
+              </span>
+            )}
+            {suppliers && suppliers.length === 0 && (
+              <span className="flex items-center gap-1 text-xs text-orange-600">
+                <AlertCircle className="w-3 h-3" />
+                Kết nối được nhưng XuongPro không trả về nhà cung cấp nào.
               </span>
             )}
             {suppliersError && (

@@ -32,7 +32,17 @@ export const xuongproRouter = router({
     .input(z.object({ refresh: z.boolean().optional() }).optional())
     .query(async ({ input }) => {
       const config = await getXuongProConfig();
-      if (!config.enabled) return [];
+      if (!config.enabled) {
+        // An empty list here reads as "connected, no suppliers", which is how a connection test
+        // against an unsaved config looked like a success. Say what is actually wrong.
+        if (input?.refresh) {
+          throw new TRPCError({
+            code: 'PRECONDITION_FAILED',
+            message: 'Liên kết XuongPro chưa được bật. Hãy tick "Bật liên kết" rồi bấm "Lưu cấu hình" trước.',
+          });
+        }
+        return [];
+      }
 
       if (!input?.refresh && suppliersCache && Date.now() - suppliersCache.at < CACHE_TTL_MS) {
         return suppliersCache.data;
