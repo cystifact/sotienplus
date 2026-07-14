@@ -91,6 +91,7 @@ export default function ReportsContent() {
   const [detailMonth, setDetailMonth] = useState('');
   const [detailCategory, setDetailCategory] = useState<string | undefined>(undefined);
   const [detailOpen, setDetailOpen] = useState(false);
+  const [expandedGroup, setExpandedGroup] = useState<string | null>(null);
 
   const { role } = useCurrentUserPermissions();
   const isAdmin = role === 'admin';
@@ -156,6 +157,7 @@ export default function ReportsContent() {
   const openExpenseDetail = useCallback((month: string, category?: string) => {
     setDetailMonth(month);
     setDetailCategory(category);
+    setExpandedGroup(null);
     setDetailOpen(true);
   }, []);
 
@@ -566,24 +568,60 @@ export default function ReportsContent() {
               </div>
             )}
 
-            {expenseDetailQuery.data && expenseDetailQuery.data.groups.length > 0 && (
+            {expenseDetailQuery.data && expenseDetailQuery.data.groups.length === 1 && (
               <div className="divide-y">
-                {expenseDetailQuery.data.groups.flatMap((group) =>
-                  group.entries.map((entry: any) => (
-                    <div key={entry.id} className="flex items-start justify-between px-4 md:px-6 py-2.5">
-                      <div className="min-w-0 flex-1 mr-3">
-                        <p className="text-sm truncate">{entry.notes || 'Không có ghi chú'}</p>
-                        <p className="text-[10px] md:text-xs text-muted-foreground">
-                          {entry.date ? entry.date.substring(8, 10) + '/' + entry.date.substring(5, 7) : ''}
-                          {!detailCategory && entry.expenseTypeName && (
-                            <span className="ml-1.5 text-muted-foreground/70">· {entry.expenseTypeName}</span>
-                          )}
-                        </p>
-                      </div>
-                      <span className="font-medium text-sm shrink-0">{formatNumber(entry.amount)}đ</span>
+                {expenseDetailQuery.data.groups[0].entries.map((entry: any) => (
+                  <div key={entry.id} className="flex items-start justify-between px-4 md:px-6 py-2.5">
+                    <div className="min-w-0 flex-1 mr-3">
+                      <p className="text-sm truncate">{entry.notes || 'Không có ghi chú'}</p>
+                      <p className="text-[10px] md:text-xs text-muted-foreground">
+                        {entry.date ? entry.date.substring(8, 10) + '/' + entry.date.substring(5, 7) : ''}
+                      </p>
                     </div>
-                  ))
-                )}
+                    <span className="font-medium text-sm shrink-0">{formatNumber(entry.amount)}đ</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {expenseDetailQuery.data && expenseDetailQuery.data.groups.length > 1 && (
+              <div className="divide-y">
+                {expenseDetailQuery.data.groups.map((group) => {
+                  const isExpanded = expandedGroup === group.category;
+                  return (
+                    <div key={group.category}>
+                      <button
+                        type="button"
+                        className="flex w-full items-center justify-between px-4 md:px-6 py-2.5 text-left hover:bg-accent/50 transition-colors active:bg-accent/70"
+                        onClick={() => setExpandedGroup(isExpanded ? null : group.category)}
+                      >
+                        <div className="min-w-0 flex-1 mr-3">
+                          <p className="text-sm truncate font-medium">{group.category}</p>
+                          <p className="text-[10px] md:text-xs text-muted-foreground">
+                            {group.entries.length} khoản
+                          </p>
+                        </div>
+                        <span className="font-semibold text-sm shrink-0 mr-1">{formatNumber(group.total)}đ</span>
+                        <ChevronRight className={cn('h-4 w-4 text-muted-foreground shrink-0 transition-transform', isExpanded && 'rotate-90')} />
+                      </button>
+                      {isExpanded && (
+                        <div className="divide-y bg-muted/30">
+                          {group.entries.map((entry: any) => (
+                            <div key={entry.id} className="flex items-start justify-between pl-7 pr-4 md:pl-9 md:pr-6 py-2">
+                              <div className="min-w-0 flex-1 mr-3">
+                                <p className="text-sm truncate">{entry.notes || 'Không có ghi chú'}</p>
+                                <p className="text-[10px] md:text-xs text-muted-foreground">
+                                  {entry.date ? entry.date.substring(8, 10) + '/' + entry.date.substring(5, 7) : ''}
+                                </p>
+                              </div>
+                              <span className="font-medium text-sm shrink-0">{formatNumber(entry.amount)}đ</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
