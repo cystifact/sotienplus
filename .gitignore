@@ -48,3 +48,6 @@ nul
 /e2e/test-results
 /e2e/playwright-report
 /playwright/.cache
+
+# Backup files from the one-off date repair
+scripts/backup-kv-dates-*.json

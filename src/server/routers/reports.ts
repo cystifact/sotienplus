@@ -333,7 +333,7 @@ export const reportsRouter = router({
  * Idempotent via 2-layer dedup (kiotVietCashflowCode + date|amount|name/notes).
  * Returns the counts from the latest run.
  */
-async function syncKiotVietRange(
+export async function syncKiotVietRange(
   db: FirebaseFirestore.Firestore,
   startDate: string,
   endDate: string,
