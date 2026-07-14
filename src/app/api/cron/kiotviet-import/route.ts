@@ -37,18 +37,25 @@ export async function POST(request: NextRequest) {
 
   try {
     const today = vietnamToday();
-    const from = new Date(today);
-    from.setDate(from.getDate() - LOOKBACK_DAYS);
+    const defaultFrom = new Date(today);
+    defaultFrom.setDate(defaultFrom.getDate() - LOOKBACK_DAYS);
+
+    // The scheduled run passes nothing and gets the rolling window. A backfill can post an
+    // explicit range to catch up a gap, without needing a second endpoint.
+    const body = await request.json().catch(() => ({}));
+    const isDate = (v: unknown) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+    const from = isDate(body.from) ? body.from : isoDate(defaultFrom);
+    const to = isDate(body.to) ? body.to : isoDate(today);
 
     const result = await syncKiotVietRange(
       getAdminDb(),
-      isoDate(from),
-      isoDate(today),
+      from,
+      to,
       'cron',
       'KiotViet Auto-Sync'
     );
 
-    return NextResponse.json({ ok: true, from: isoDate(from), to: isoDate(today), ...result });
+    return NextResponse.json({ ok: true, from, to, ...result });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Lỗi không xác định';
     return NextResponse.json({ ok: false, error: message }, { status: 500 });
