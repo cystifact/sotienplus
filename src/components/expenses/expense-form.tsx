@@ -44,6 +44,7 @@ export function ExpenseForm({
     dispatch,
     expenseTypeOptions,
     xpSupplierOptions,
+    xpSupplierDebts,
     xpSuppliersLoading,
     isLinkedType,
     totalAmount,
@@ -184,6 +185,7 @@ export function ExpenseForm({
                 canAddRow={!isEditMode && !isViewOnly && state.rows.length < MAX_ROWS}
                 showSupplier={isLinkedType(row.expenseTypeId)}
                 supplierOptions={xpSupplierOptions}
+                supplierDebts={xpSupplierDebts}
                 suppliersLoading={xpSuppliersLoading}
                 onSupplierChange={handleSupplierChange}
                 onMethodChange={handleMethodChange}

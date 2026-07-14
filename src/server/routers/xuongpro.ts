@@ -15,8 +15,18 @@ import {
  * so a short TTL keeps us from hammering the XuongPro webhook. Note each Cloud Run instance
  * holds its own copy — a brand-new supplier can take up to the TTL to appear everywhere.
  */
-const CACHE_TTL_MS = 5 * 60 * 1000;
+// Short: the list carries each supplier's debt, and that debt changes every time an expense is
+// saved. A stale figure here is what makes someone pay the wrong amount.
+const CACHE_TTL_MS = 60 * 1000;
 let suppliersCache: { at: number; data: Awaited<ReturnType<typeof listSuppliers>> } | null = null;
+
+/**
+ * Drop the cached supplier list. Called after a payment lands, because the cached entry still
+ * carries the debt as it was before — and that figure is what the next expense row shows.
+ */
+export function clearSuppliersCache(): void {
+  suppliersCache = null;
+}
 
 export const xuongproRouter = router({
   /** Config the expense form needs (which expense types offer a supplier picker). */

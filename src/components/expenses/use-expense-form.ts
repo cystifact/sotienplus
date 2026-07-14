@@ -234,6 +234,9 @@ export function useExpenseForm({
     onSuccess: (data) => {
       utils.expenseRecords.list.invalidate();
       utils.expenseRecords.dailySummary.invalidate();
+      // The payment just moved the supplier's debt — refetch it so the next row does not show
+      // the figure from before.
+      utils.xuongpro.listSuppliers.invalidate();
       toast.success(`Đã thêm ${data.ids.length} bản ghi thành công`);
       handleClose();
     },
@@ -244,6 +247,9 @@ export function useExpenseForm({
     onSuccess: () => {
       utils.expenseRecords.list.invalidate();
       utils.expenseRecords.dailySummary.invalidate();
+      // The payment just moved the supplier's debt — refetch it so the next row does not show
+      // the figure from before.
+      utils.xuongpro.listSuppliers.invalidate();
       toast.success('Cập nhật thành công');
       handleClose();
     },
@@ -291,6 +297,13 @@ export function useExpenseForm({
     (supplierId: string) => xpSuppliers?.find((s) => s.id === supplierId)?.name || '',
     [xpSuppliers]
   );
+
+  /** Debt per supplier, so the form can show what is actually owed before paying. */
+  const xpSupplierDebts = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const s of xpSuppliers || []) map[s.id] = s.totalDebt || 0;
+    return map;
+  }, [xpSuppliers]);
 
   const totalAmount = useMemo(
     () => state.rows.reduce((sum, r) => sum + (r.amount || 0), 0),
@@ -432,6 +445,7 @@ export function useExpenseForm({
     expenseTypes,
     expenseTypeOptions,
     xpSupplierOptions,
+    xpSupplierDebts,
     xpSuppliersLoading,
     isLinkedType,
     totalAmount,

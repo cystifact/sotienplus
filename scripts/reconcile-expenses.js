@@ -57,7 +57,10 @@ async function fetchKiotViet() {
     process.stdout.write(`\rTải KiotViet: ${rows.length}/${total}`);
   }
   console.log('');
-  return rows.filter((r) => r.amount < 0); // payments only
+  // Payments only, and only the ones KiotViet still considers valid. status=1 is a voided
+  // voucher — the import deliberately asks for status=0, so counting cancelled entries here
+  // would report them as "missing from SoTienPlus" when they are missing on purpose.
+  return rows.filter((r) => r.amount < 0 && r.status === 0);
 }
 
 async function main() {

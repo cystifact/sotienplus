@@ -1,6 +1,7 @@
 import { FieldValue } from 'firebase-admin/firestore';
 import { getAdminDb } from '@/lib/firebase-admin';
 import * as xuongpro from './xuongpro.service';
+import { clearSuppliersCache } from '../routers/xuongpro';
 
 /**
  * The single place that decides what to push to XuongPro for an expense record.
@@ -67,6 +68,7 @@ export async function syncExpense(expenseId: string): Promise<{ ok: boolean; err
   try {
     if (action === 'delete') {
       await xuongpro.deletePayment(externalRef);
+      clearSuppliersCache();
       await finishIfStillCurrent(ref, action, {
         xpSyncAction: null,
         xpStatus: null,
@@ -146,6 +148,8 @@ async function markSuccess(
   paymentId: string,
   code: string
 ): Promise<void> {
+  // The supplier's debt just changed, so the cached list is now wrong.
+  clearSuppliersCache();
   await finishIfStillCurrent(ref, action, {
     xpSyncAction: null,
     xpStatus: 'success',

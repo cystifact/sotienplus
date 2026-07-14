@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Combobox } from '@/components/ui/combobox';
 import { NumberInput } from '@/components/ui/number-input';
-import { cn } from '@/lib/utils';
+import { cn, formatCurrency } from '@/lib/utils';
 import type { ExpenseBatchRow as ExpenseBatchRowState } from './use-expense-form';
 
 interface ComboboxOption {
@@ -29,6 +29,8 @@ interface ExpenseBatchRowProps {
   /** XuongPro link — only rendered for expense types configured in settings. */
   showSupplier?: boolean;
   supplierOptions?: ComboboxOption[];
+  /** Current debt per supplier, so the amount can be checked against what is actually owed. */
+  supplierDebts?: Record<string, number>;
   suppliersLoading?: boolean;
   onSupplierChange?: (rowId: string, supplierId: string) => void;
   onMethodChange?: (rowId: string, method: 'cash' | 'transfer') => void;
@@ -48,10 +50,12 @@ export const ExpenseBatchRow = React.memo(function ExpenseBatchRow({
   canAddRow,
   showSupplier,
   supplierOptions,
+  supplierDebts,
   suppliersLoading,
   onSupplierChange,
   onMethodChange,
 }: ExpenseBatchRowProps) {
+  const supplierDebt = row.xpSupplierId ? supplierDebts?.[row.xpSupplierId] : undefined;
   const amountRef = useRef<HTMLInputElement>(null);
   const [showNotes, setShowNotes] = useState(true);
 
@@ -190,6 +194,45 @@ export const ExpenseBatchRow = React.memo(function ExpenseBatchRow({
             <p className="text-xs text-muted-foreground">
               Chưa lấy được danh sách nhà cung cấp từ XuongPro.
             </p>
+          )}
+
+          {/* Current debt, so the amount can be matched against what is actually owed. */}
+          {row.xpSupplierId && supplierDebt !== undefined && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs text-muted-foreground">Dư nợ hiện tại:</span>
+              <span
+                className={cn(
+                  'text-sm font-semibold tabular-nums',
+                  supplierDebt > 0 ? 'text-red-600' : supplierDebt < 0 ? 'text-green-600' : 'text-muted-foreground'
+                )}
+              >
+                {formatCurrency(supplierDebt)}
+              </span>
+
+              {supplierDebt > 0 && !isViewOnly && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs px-2"
+                  onClick={() => onUpdate(row.id, 'amount', supplierDebt)}
+                >
+                  Trả hết
+                </Button>
+              )}
+
+              {row.amount > 0 && supplierDebt > 0 && row.amount < supplierDebt && (
+                <span className="text-xs text-muted-foreground">
+                  → còn lại {formatCurrency(supplierDebt - row.amount)}
+                </span>
+              )}
+              {row.amount > 0 && row.amount > supplierDebt && (
+                <span className="flex items-center gap-1 text-xs text-orange-600">
+                  <AlertTriangle className="h-3 w-3" />
+                  Trả vượt {formatCurrency(row.amount - supplierDebt)}
+                </span>
+              )}
+            </div>
           )}
         </div>
       )}
