@@ -13,7 +13,12 @@
 const admin = require('firebase-admin');
 
 const START = process.argv[2] || '2026-01-01';
-const END = process.argv[3] || new Date().toLocaleDateString('en-CA');
+// Vietnam time, not the machine's: on a UTC box "today" is a day behind after 17:00 — the very
+// bug this script exists to detect.
+const END =
+  process.argv[3] ||
+  new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Ho_Chi_Minh' })).toLocaleDateString('en-CA');
+// Keep in step with SOTIENPLUS_CUTOFF_DATE in src/lib/kiotviet-sync-config.ts.
 const CUTOFF = '2026-02-15';
 
 admin.initializeApp({

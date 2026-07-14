@@ -207,6 +207,8 @@ export default function ExpensesPage() {
   const deleteMutation = trpc.expenseRecords.delete.useMutation({
     onSuccess: () => {
       utils.expenseRecords.list.invalidate();
+      // Deleting a linked expense retires its supplier payment, which moves the debt.
+      utils.xuongpro.listSuppliers.invalidate();
 
       toast.success('Đã xóa bản ghi');
       setDeleteRecord(null);
@@ -254,6 +256,7 @@ export default function ExpensesPage() {
   const retryXuongProMutation = trpc.expenseRecords.retryXuongPro.useMutation({
     onSuccess: (data) => {
       utils.expenseRecords.list.invalidate();
+      utils.xuongpro.listSuppliers.invalidate();
       if (data.succeeded === data.total) {
         toast.success(`Đã tạo phiếu thanh toán XuongPro cho ${data.succeeded} phiếu chi`);
       } else {

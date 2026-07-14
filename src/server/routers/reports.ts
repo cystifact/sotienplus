@@ -142,15 +142,22 @@ export const reportsRouter = router({
 
       const groups: Record<string, { total: number; entries: any[] }> = {};
 
+      // When drilling into a single category, group entries by note instead of
+      // category (there's only one category at this point, so grouping by it
+      // again would be a no-op) — this keeps long lists (e.g. "Gia Đình") readable.
+      const groupByNote = !!input.category;
+
       for (const doc of snap.docs) {
         const data = doc.data();
         if (data.isActive === false) continue;
         const typeName = data.expenseTypeName || 'Không phân loại';
         if (input.category && typeName.toLowerCase() !== input.category.toLowerCase()) continue;
 
-        if (!groups[typeName]) groups[typeName] = { total: 0, entries: [] };
-        groups[typeName].total += data.amount || 0;
-        groups[typeName].entries.push({
+        const groupKey = groupByNote ? (data.notes || 'Không có ghi chú') : typeName;
+
+        if (!groups[groupKey]) groups[groupKey] = { total: 0, entries: [] };
+        groups[groupKey].total += data.amount || 0;
+        groups[groupKey].entries.push({
           id: doc.id,
           date: data.date,
           amount: data.amount || 0,

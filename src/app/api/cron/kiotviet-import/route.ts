@@ -12,6 +12,7 @@ import { syncKiotVietRange } from '@/server/routers/reports';
  * only at yesterday, because a payment can be entered or edited in KiotViet after the fact.
  */
 const LOOKBACK_DAYS = 7;
+const MAX_RANGE_DAYS = 92;
 
 function secretMatches(provided: string | null, expected: string): boolean {
   if (!provided) return false;
@@ -46,6 +47,19 @@ export async function POST(request: NextRequest) {
     const isDate = (v: unknown) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
     const from = isDate(body.from) ? body.from : isoDate(defaultFrom);
     const to = isDate(body.to) ? body.to : isoDate(today);
+
+    // A wide range would pull years of cashflow inside one request, blow past the platform
+    // timeout, and leave a half-written import behind. Backfills go month by month.
+    const spanDays = (new Date(to).getTime() - new Date(from).getTime()) / 86_400_000;
+    if (!(spanDays >= 0)) {
+      return NextResponse.json({ error: 'Khoảng ngày không hợp lệ' }, { status: 400 });
+    }
+    if (spanDays > MAX_RANGE_DAYS) {
+      return NextResponse.json(
+        { error: `Khoảng ngày tối đa ${MAX_RANGE_DAYS} ngày. Hãy nhập theo từng tháng.` },
+        { status: 400 }
+      );
+    }
 
     const result = await syncKiotVietRange(
       getAdminDb(),

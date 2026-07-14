@@ -68,7 +68,6 @@ export async function syncExpense(expenseId: string): Promise<{ ok: boolean; err
   try {
     if (action === 'delete') {
       await xuongpro.deletePayment(externalRef);
-      clearSuppliersCache();
       await finishIfStillCurrent(ref, action, {
         xpSyncAction: null,
         xpStatus: null,
@@ -77,6 +76,8 @@ export async function syncExpense(expenseId: string): Promise<{ ok: boolean; err
         xpPaymentCode: null,
         xpSyncAt: FieldValue.serverTimestamp(),
       });
+      // After the write, matching markSuccess: the debt has moved, so the cached list is stale.
+      clearSuppliersCache();
       return { ok: true };
     }
 
@@ -148,8 +149,6 @@ async function markSuccess(
   paymentId: string,
   code: string
 ): Promise<void> {
-  // The supplier's debt just changed, so the cached list is now wrong.
-  clearSuppliersCache();
   await finishIfStillCurrent(ref, action, {
     xpSyncAction: null,
     xpStatus: 'success',
@@ -158,6 +157,9 @@ async function markSuccess(
     xpPaymentCode: code,
     xpSyncAt: FieldValue.serverTimestamp(),
   });
+  // The payment moved the supplier's debt, so the cached list now shows the old figure — and
+  // that figure is what the next expense row offers as "Trả hết".
+  clearSuppliersCache();
 }
 
 /**

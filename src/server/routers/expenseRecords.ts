@@ -437,20 +437,24 @@ export const expenseRecordsRouter = router({
         // deduct the debt twice. Leave the pending delete for the retry sweep instead.
         const retired = await queueAndSync(id, 'delete');
         if (!retired.ok) {
-          // The retirement is still queued and the sweep will eventually land it, so the old
-          // payment WILL disappear. The expense therefore must not keep pointing at supplier A
-          // (its debt would silently un-deduct) nor move to B (both suppliers deducted). Leave
-          // it unlinked and make the user re-pick, which re-enters the normal create path.
-          firestoreUpdate.xpSupplierId = null;
-          firestoreUpdate.xpSupplierName = null;
-          firestoreUpdate.xpMethod = null;
+          // Roll the link all the way back to how it was: supplier A, its payment, no pending
+          // command. Anything else drifts. Leaving a queued 'delete' behind would let the sweep
+          // remove A's payment later while the row still claimed A; and clearing xpSupplierId
+          // while keeping xpPaymentId would make a subsequent re-pick take the "has mirror"
+          // branch and *edit A's payment* into B's amount.
+          firestoreUpdate.xpSupplierId = oldSupplierId;
+          firestoreUpdate.xpSupplierName = existing?.xpSupplierName ?? null;
+          firestoreUpdate.xpMethod = existing?.xpMethod ?? null;
+          firestoreUpdate.xpSyncAction = null;
+          firestoreUpdate.xpStatus = existing?.xpPaymentId ? 'success' : null;
+          firestoreUpdate.xpError = retired.error ?? null;
           await db.collection('expense_records').doc(id).update(firestoreUpdate);
           throw new TRPCError({
             code: 'BAD_GATEWAY',
             message:
               `Không xóa được phiếu thanh toán cũ bên XuongPro (${retired.error}). ` +
-              `Hệ thống sẽ tự xóa lại; phiếu chi tạm thời bỏ liên kết nhà cung cấp — ` +
-              `vui lòng chọn lại nhà cung cấp sau khi XuongPro hoạt động trở lại.`,
+              `Chưa đổi nhà cung cấp — phiếu chi giữ nguyên nhà cung cấp cũ. ` +
+              `Vui lòng thử lại khi XuongPro hoạt động trở lại.`,
           });
         }
         firestoreUpdate.xpRefSeq = (existing?.xpRefSeq ?? 0) + 1;

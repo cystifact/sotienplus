@@ -226,7 +226,10 @@ export const ExpenseBatchRow = React.memo(function ExpenseBatchRow({
                   → còn lại {formatCurrency(supplierDebt - row.amount)}
                 </span>
               )}
-              {row.amount > 0 && row.amount > supplierDebt && (
+              {/* Only meaningful against a debt we actually owe. With a credit balance
+                  (negative debt) every payment is "over", and the difference would read as
+                  amount + |credit| — nonsense. */}
+              {row.amount > 0 && supplierDebt > 0 && row.amount > supplierDebt && (
                 <span className="flex items-center gap-1 text-xs text-orange-600">
                   <AlertTriangle className="h-3 w-3" />
                   Trả vượt {formatCurrency(row.amount - supplierDebt)}
