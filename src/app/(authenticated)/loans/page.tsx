@@ -1,0 +1,755 @@
+'use client';
+
+import { useMemo, useState } from 'react';
+import { trpc } from '@/lib/trpc';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Badge } from '@/components/ui/badge';
+import { Textarea } from '@/components/ui/textarea';
+import { NumberInput } from '@/components/ui/number-input';
+import { ViDateInput } from '@/components/ui/vi-date-input';
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from '@/components/ui/select';
+import {
+  Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
+} from '@/components/ui/table';
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle,
+} from '@/components/ui/dialog';
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
+import { PlusCircle, AlertTriangle, Trash2, Landmark } from 'lucide-react';
+import { toast } from 'sonner';
+import { useCurrentUserPermissions } from '@/hooks/use-current-user-permissions';
+import { addMonthsISO, cn, formatCurrency, formatDate, getTodayISO } from '@/lib/utils';
+
+interface LoanData {
+  id: string;
+  contractCode: string;
+  accountNumber?: string | null;
+  currentBalance: number;
+  nextDueDate: string;
+  startDate?: string | null;
+  termMonths?: number | null;
+  interestRatePercent?: number | null;
+  notes?: string | null;
+  isActive: boolean;
+}
+
+interface LoanTransactionData {
+  id: string;
+  loanId: string | null;
+  date: string;
+  type: 'disbursement' | 'repayment';
+  amount: number;
+  counterpartyName?: string | null;
+  bankName?: string | null;
+  accountNumber?: string | null;
+  notes?: string | null;
+  source: 'import' | 'manual';
+}
+
+function daysUntil(dateStr: string): number {
+  const today = new Date(getTodayISO());
+  const due = new Date(dateStr);
+  return Math.round((due.getTime() - today.getTime()) / 86400000);
+}
+
+function DueBadge({ dateStr }: { dateStr: string }) {
+  const days = daysUntil(dateStr);
+  if (days < 0) {
+    return <Badge variant="destructive" className="whitespace-nowrap">Quá hạn {Math.abs(days)} ngày</Badge>;
+  }
+  if (days <= 7) {
+    return (
+      <Badge className="whitespace-nowrap bg-amber-100 text-amber-800 hover:bg-amber-100">
+        Còn {days} ngày
+      </Badge>
+    );
+  }
+  return <Badge variant="secondary" className="whitespace-nowrap">Còn {days} ngày</Badge>;
+}
+
+export default function LoansPage() {
+  const { hasPermission, isLoading } = useCurrentUserPermissions();
+
+  if (isLoading) {
+    return (
+      <div className="flex items-center justify-center py-8">
+        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
+      </div>
+    );
+  }
+
+  if (!hasPermission('loans', 'view')) {
+    return (
+      <div className="text-center py-8 text-muted-foreground">
+        Bạn không có quyền truy cập trang này.
+      </div>
+    );
+  }
+
+  return (
+    <LoansContent
+      canCreate={hasPermission('loans', 'create')}
+      canEdit={hasPermission('loans', 'edit')}
+      canDelete={hasPermission('loans', 'delete')}
+    />
+  );
+}
+
+function LoansContent({ canCreate, canEdit, canDelete }: { canCreate: boolean; canEdit: boolean; canDelete: boolean }) {
+  const utils = trpc.useUtils();
+  const { data: loans, isLoading } = trpc.loans.list.useQuery();
+
+  const [selectedLoan, setSelectedLoan] = useState<LoanData | null>(null);
+  const [newLoanOpen, setNewLoanOpen] = useState(false);
+
+  const typedLoans = (loans as LoanData[] | undefined) || [];
+  const activeLoans = useMemo(() => typedLoans.filter((l) => l.isActive), [typedLoans]);
+  const closedLoans = useMemo(() => typedLoans.filter((l) => !l.isActive), [typedLoans]);
+
+  const totalBalance = useMemo(
+    () => activeLoans.reduce((sum, l) => sum + (l.currentBalance || 0), 0),
+    [activeLoans]
+  );
+  const dueSoon = useMemo(
+    () => activeLoans.filter((l) => daysUntil(l.nextDueDate) <= 7).sort((a, b) => daysUntil(a.nextDueDate) - daysUntil(b.nextDueDate)),
+    [activeLoans]
+  );
+
+  return (
+    <div className="space-y-6">
+      <div className="flex items-center justify-between gap-2">
+        <h1 className="text-lg sm:text-2xl font-bold flex items-center gap-2">
+          <Landmark className="w-5 h-5 sm:w-6 sm:h-6" />
+          Khoản vay
+        </h1>
+        {canCreate && (
+          <Button size="sm" onClick={() => setNewLoanOpen(true)}>
+            <PlusCircle className="w-4 h-4 mr-1" />
+            Thêm khoản vay
+          </Button>
+        )}
+      </div>
+
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+        <Card className="col-span-2 sm:col-span-1">
+          <CardContent className="p-4">
+            <p className="text-xs text-muted-foreground">Tổng dư nợ</p>
+            <p className="text-lg sm:text-xl font-bold text-primary">{formatCurrency(totalBalance)}</p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="p-4">
+            <p className="text-xs text-muted-foreground">Đang vay</p>
+            <p className="text-lg sm:text-xl font-bold">{activeLoans.length} khoản</p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="p-4">
+            <p className="text-xs text-muted-foreground">Sắp đến hạn (≤7 ngày)</p>
+            <p className={cn('text-lg sm:text-xl font-bold', dueSoon.length > 0 && 'text-amber-600')}>
+              {dueSoon.length} khoản
+            </p>
+          </CardContent>
+        </Card>
+      </div>
+
+      {dueSoon.length > 0 && (
+        <Card className="border-amber-300 bg-amber-50">
+          <CardContent className="p-4 space-y-2">
+            <div className="flex items-center gap-2 font-medium text-amber-800">
+              <AlertTriangle className="w-4 h-4" />
+              Sắp đến hạn trả nợ
+            </div>
+            <div className="space-y-1">
+              {dueSoon.map((l) => (
+                <button
+                  key={l.id}
+                  onClick={() => setSelectedLoan(l)}
+                  className="flex w-full flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-2 text-sm py-1 text-left hover:underline"
+                >
+                  <span className="truncate">
+                    HĐ ...{l.contractCode.slice(-6)} — {formatCurrency(l.currentBalance)}
+                  </span>
+                  <span className="flex items-center gap-2 shrink-0">
+                    {formatDate(l.nextDueDate)}
+                    <DueBadge dateStr={l.nextDueDate} />
+                  </span>
+                </button>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {isLoading ? (
+        <div className="flex items-center justify-center py-8">
+          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
+        </div>
+      ) : activeLoans.length === 0 && closedLoans.length === 0 ? (
+        <Card>
+          <CardContent className="py-8 text-center text-muted-foreground">
+            Chưa có khoản vay nào
+          </CardContent>
+        </Card>
+      ) : (
+        <>
+          <LoanTable loans={activeLoans} onRowClick={setSelectedLoan} />
+          {closedLoans.length > 0 && (
+            <div className="space-y-2">
+              <h2 className="text-sm font-medium text-muted-foreground">Đã tất toán ({closedLoans.length})</h2>
+              <LoanTable loans={closedLoans} onRowClick={setSelectedLoan} muted />
+            </div>
+          )}
+        </>
+      )}
+
+      {selectedLoan && (
+        <LoanDetailDialog
+          loan={selectedLoan}
+          onClose={() => setSelectedLoan(null)}
+          canEdit={canEdit}
+          canCreate={canCreate}
+          canDelete={canDelete}
+          onUpdated={() => utils.loans.list.invalidate()}
+        />
+      )}
+
+      {newLoanOpen && (
+        <NewLoanDialog
+          onClose={() => setNewLoanOpen(false)}
+          onCreated={() => {
+            utils.loans.list.invalidate();
+            setNewLoanOpen(false);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function LoanTable({ loans, onRowClick, muted }: { loans: LoanData[]; onRowClick: (l: LoanData) => void; muted?: boolean }) {
+  return (
+    <>
+      <div className="hidden md:block">
+        <Table>
+          <TableHeader>
+            <TableRow className="bg-primary/10">
+              <TableHead className="font-semibold">Mã hợp đồng</TableHead>
+              <TableHead className="font-semibold text-right">Dư nợ</TableHead>
+              <TableHead className="font-semibold">Ngày trả nợ tiếp theo</TableHead>
+              <TableHead className="font-semibold">Ghi chú</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {loans.map((l) => (
+              <TableRow
+                key={l.id}
+                className={cn('cursor-pointer hover:bg-accent/50', muted && 'opacity-60')}
+                onClick={() => onRowClick(l)}
+              >
+                <TableCell className="font-mono text-sm">{l.contractCode}</TableCell>
+                <TableCell className="text-right font-medium">{formatCurrency(l.currentBalance)}</TableCell>
+                <TableCell>
+                  <div className="flex items-center gap-2">
+                    {formatDate(l.nextDueDate)}
+                    {l.isActive && <DueBadge dateStr={l.nextDueDate} />}
+                  </div>
+                </TableCell>
+                <TableCell className="text-sm text-muted-foreground truncate max-w-[200px]">{l.notes || '-'}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+
+      <div className="md:hidden space-y-2">
+        {loans.map((l) => (
+          <Card
+            key={l.id}
+            className={cn('cursor-pointer hover:bg-accent/50 transition-colors', muted && 'opacity-60')}
+            onClick={() => onRowClick(l)}
+          >
+            <CardContent className="p-3 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-mono text-xs truncate">{l.contractCode}</p>
+                {l.isActive && <DueBadge dateStr={l.nextDueDate} />}
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-bold text-primary">{formatCurrency(l.currentBalance)}</p>
+                <p className="text-xs text-muted-foreground">{formatDate(l.nextDueDate)}</p>
+              </div>
+              {l.notes && <p className="text-xs text-muted-foreground truncate">{l.notes}</p>}
+            </CardContent>
+          </Card>
+        ))}
+      </div>
+    </>
+  );
+}
+
+function LoanDetailDialog({
+  loan, onClose, canEdit, canCreate, canDelete, onUpdated,
+}: {
+  loan: LoanData;
+  onClose: () => void;
+  canEdit: boolean;
+  canCreate: boolean;
+  canDelete: boolean;
+  onUpdated: () => void;
+}) {
+  const utils = trpc.useUtils();
+  const { data: transactions, isLoading: txLoading } = trpc.loans.listTransactions.useQuery({ loanId: loan.id });
+
+  const [contractCode, setContractCode] = useState(loan.contractCode);
+  const [nextDueDate, setNextDueDate] = useState(loan.nextDueDate);
+  const [notes, setNotes] = useState(loan.notes || '');
+  const [balanceOverride, setBalanceOverride] = useState<number | undefined>(undefined);
+  const [isActive, setIsActive] = useState(loan.isActive);
+  const [termMonths, setTermMonths] = useState<number | undefined>(loan.termMonths ?? undefined);
+  const [interestRatePercent, setInterestRatePercent] = useState<number | undefined>(loan.interestRatePercent ?? undefined);
+  // Tracks the persisted balance shown in this already-open dialog — addTransaction/deleteTransaction
+  // change it server-side, but the `loan` prop is a snapshot from when the dialog was opened.
+  const [liveBalance, setLiveBalance] = useState(loan.currentBalance);
+
+  const [txForm, setTxForm] = useState({
+    date: getTodayISO(),
+    type: 'repayment' as 'repayment' | 'disbursement',
+    amount: undefined as number | undefined,
+    counterpartyName: '',
+    bankName: '',
+    accountNumber: '',
+    notes: '',
+    termMonths: undefined as number | undefined,
+    interestRatePercent: undefined as number | undefined,
+  });
+
+  const [deleteTxId, setDeleteTxId] = useState<string | null>(null);
+
+  const updateMutation = trpc.loans.update.useMutation({
+    onSuccess: () => {
+      utils.loans.list.invalidate();
+      onUpdated();
+      toast.success('Đã cập nhật khoản vay');
+    },
+    onError: (err) => toast.error(err.message),
+  });
+
+  const renameMutation = trpc.loans.renameContractCode.useMutation({
+    onError: (err) => toast.error(err.message),
+  });
+
+  const addTxMutation = trpc.loans.addTransaction.useMutation({
+    onSuccess: (result) => {
+      utils.loans.listTransactions.invalidate({ loanId: loan.id });
+      utils.loans.list.invalidate();
+      setLiveBalance(result.loan.currentBalance);
+      setBalanceOverride(undefined);
+      setNextDueDate(result.loan.nextDueDate);
+      setTermMonths(result.loan.termMonths ?? undefined);
+      setInterestRatePercent(result.loan.interestRatePercent ?? undefined);
+      setTxForm({ date: getTodayISO(), type: 'repayment', amount: undefined, counterpartyName: '', bankName: '', accountNumber: '', notes: '', termMonths: undefined, interestRatePercent: undefined });
+      toast.success('Đã ghi nhận giao dịch');
+    },
+    onError: (err) => toast.error(err.message),
+  });
+
+  const deleteTxMutation = trpc.loans.deleteTransaction.useMutation({
+    onSuccess: (result) => {
+      utils.loans.listTransactions.invalidate({ loanId: loan.id });
+      utils.loans.list.invalidate();
+      if (result.restoredBalance !== null) {
+        setLiveBalance(result.restoredBalance);
+        setBalanceOverride(undefined);
+      }
+      setDeleteTxId(null);
+      toast.success('Đã xóa giao dịch');
+    },
+    onError: (err) => toast.error(err.message),
+  });
+
+  const handleSaveInfo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedCode = contractCode.trim();
+    if (!trimmedCode) {
+      toast.error('Mã hợp đồng không được để trống');
+      return;
+    }
+
+    let targetId = loan.id;
+    if (trimmedCode !== loan.contractCode) {
+      try {
+        const result = await renameMutation.mutateAsync({ id: loan.id, newContractCode: trimmedCode });
+        targetId = result.id;
+        utils.loans.list.invalidate();
+        toast.success(`Đã đổi mã hợp đồng thành ${trimmedCode}`);
+        onClose(); // the dialog's identity (loan.id) changed — reopen from the list to continue editing
+        return;
+      } catch {
+        return; // renameMutation's onError already toasted
+      }
+    }
+
+    updateMutation.mutate({
+      id: targetId,
+      nextDueDate,
+      notes: notes || undefined,
+      isActive,
+      termMonths,
+      interestRatePercent,
+      ...(balanceOverride !== undefined ? { currentBalance: balanceOverride } : {}),
+    });
+  };
+
+  const handleAddTransaction = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!txForm.amount || txForm.amount <= 0) {
+      toast.error('Vui lòng nhập số tiền');
+      return;
+    }
+    addTxMutation.mutate({
+      loanId: loan.id,
+      date: txForm.date,
+      type: txForm.type,
+      amount: txForm.amount,
+      counterpartyName: txForm.counterpartyName || undefined,
+      bankName: txForm.bankName || undefined,
+      accountNumber: txForm.accountNumber || undefined,
+      notes: txForm.notes || undefined,
+      ...(txForm.type === 'disbursement' ? {
+        termMonths: txForm.termMonths || undefined,
+        interestRatePercent: txForm.interestRatePercent,
+      } : {}),
+    });
+  };
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent
+        className="max-w-2xl w-[calc(100%-2rem)] sm:w-full rounded-lg max-h-[85vh] overflow-y-auto"
+        onOpenAutoFocus={(e) => e.preventDefault()}
+      >
+        <DialogHeader>
+          <DialogTitle className="font-mono text-base">HĐ {loan.contractCode}</DialogTitle>
+        </DialogHeader>
+
+        <form onSubmit={handleSaveInfo} className="space-y-4">
+          <div className="space-y-2">
+            <Label>Mã hợp đồng</Label>
+            <Input
+              value={contractCode}
+              onChange={(e) => setContractCode(e.target.value)}
+              disabled={!canEdit}
+              className="font-mono"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-2">
+              <Label>Dư nợ hiện tại</Label>
+              <NumberInput
+                value={balanceOverride !== undefined ? balanceOverride : liveBalance}
+                onChange={setBalanceOverride}
+                suffix="đ"
+                disabled={!canEdit}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label>Ngày trả nợ tiếp theo</Label>
+              <ViDateInput value={nextDueDate} onChange={setNextDueDate} disabled={!canEdit} />
+            </div>
+            <div className="space-y-2">
+              <Label>Thời hạn (tháng)</Label>
+              <NumberInput value={termMonths} onChange={setTermMonths} disabled={!canEdit} />
+            </div>
+            <div className="space-y-2">
+              <Label>Lãi suất (%/năm)</Label>
+              <NumberInput value={interestRatePercent} onChange={setInterestRatePercent} allowDecimals disabled={!canEdit} />
+            </div>
+          </div>
+          <div className="space-y-2">
+            <Label>Ghi chú</Label>
+            <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} disabled={!canEdit} rows={2} />
+          </div>
+          <div className="flex items-center justify-between p-3 bg-muted rounded-lg">
+            <div>
+              <p className="text-sm font-medium">Trạng thái</p>
+              <p className="text-xs text-muted-foreground">{isActive ? 'Đang vay' : 'Đã tất toán'}</p>
+            </div>
+            {canEdit && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setIsActive((v) => !v)}
+              >
+                {isActive ? 'Đánh dấu đã tất toán' : 'Mở lại'}
+              </Button>
+            )}
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" onClick={onClose}>Đóng</Button>
+            {canEdit && (
+              <Button type="submit" disabled={updateMutation.isPending}>Lưu thay đổi</Button>
+            )}
+          </div>
+        </form>
+
+        <div className="border-t pt-4 space-y-3">
+          <h3 className="text-sm font-semibold">Lịch sử giao dịch</h3>
+
+          {txLoading ? (
+            <div className="flex justify-center py-4">
+              <div className="animate-spin rounded-full h-6 w-6 border-b-2 border-primary" />
+            </div>
+          ) : (transactions as unknown as LoanTransactionData[] | undefined)?.length ? (
+            <div className="space-y-1.5 max-h-64 overflow-y-auto">
+              {(transactions as unknown as LoanTransactionData[]).map((tx) => (
+                <div key={tx.id} className="flex items-center justify-between gap-2 text-sm p-2 rounded border">
+                  <div className="min-w-0">
+                    <p className="font-medium">
+                      <span className={tx.type === 'repayment' ? 'text-green-700' : 'text-blue-700'}>
+                        {tx.type === 'repayment' ? '− Trả nợ' : '+ Giải ngân'}
+                      </span>{' '}
+                      {formatCurrency(tx.amount)}
+                    </p>
+                    <p className="text-xs text-muted-foreground truncate">
+                      {formatDate(tx.date)}
+                      {tx.counterpartyName ? ` · ${tx.counterpartyName}` : ''}
+                      {tx.notes ? ` · ${tx.notes}` : ''}
+                    </p>
+                  </div>
+                  {canDelete && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="shrink-0 text-destructive"
+                      onClick={() => setDeleteTxId(tx.id)}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </Button>
+                  )}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">Chưa có giao dịch nào</p>
+          )}
+
+          {canCreate && (
+            <form onSubmit={handleAddTransaction} className="space-y-3 pt-2 border-t">
+              <p className="text-sm font-medium">Thêm giao dịch</p>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-2">
+                  <Label>Loại</Label>
+                  <Select value={txForm.type} onValueChange={(v) => setTxForm({ ...txForm, type: v as 'repayment' | 'disbursement' })}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="repayment">Trả nợ</SelectItem>
+                      <SelectItem value="disbursement">Giải ngân</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-2">
+                  <Label>Ngày</Label>
+                  <ViDateInput value={txForm.date} onChange={(v) => setTxForm({ ...txForm, date: v })} />
+                </div>
+              </div>
+              <div className="space-y-2">
+                <Label>Số tiền</Label>
+                <NumberInput
+                  value={txForm.amount}
+                  onChange={(v) => setTxForm({ ...txForm, amount: v })}
+                  suffix="đ"
+                />
+              </div>
+              {txForm.type === 'disbursement' && (
+                <div className="grid grid-cols-2 gap-3 p-3 bg-muted/50 rounded-lg">
+                  <div className="space-y-2">
+                    <Label>Thời hạn (tháng)</Label>
+                    <NumberInput
+                      value={txForm.termMonths}
+                      onChange={(v) => setTxForm({ ...txForm, termMonths: v })}
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Lãi suất (%/năm)</Label>
+                    <NumberInput
+                      value={txForm.interestRatePercent}
+                      onChange={(v) => setTxForm({ ...txForm, interestRatePercent: v })}
+                      allowDecimals
+                    />
+                  </div>
+                  {!!txForm.termMonths && (
+                    <p className="col-span-2 text-xs text-muted-foreground">
+                      → Ngày đến hạn mới: <span className="font-medium">{formatDate(addMonthsISO(txForm.date, txForm.termMonths))}</span>
+                    </p>
+                  )}
+                </div>
+              )}
+              <div className="space-y-2">
+                <Label>Người nhận / ghi chú (tùy chọn)</Label>
+                <Input
+                  placeholder="Tên người nhận"
+                  value={txForm.counterpartyName}
+                  onChange={(e) => setTxForm({ ...txForm, counterpartyName: e.target.value })}
+                />
+              </div>
+              <div className="flex justify-end">
+                <Button type="submit" size="sm" disabled={addTxMutation.isPending}>Ghi nhận</Button>
+              </div>
+            </form>
+          )}
+        </div>
+      </DialogContent>
+
+      <AlertDialog open={!!deleteTxId} onOpenChange={(open) => !open && setDeleteTxId(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Xóa giao dịch</AlertDialogTitle>
+            <AlertDialogDescription>
+              Xóa giao dịch này sẽ hoàn lại dư nợ tương ứng. Bạn có chắc chắn?
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Hủy</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => deleteTxId && deleteTxMutation.mutate({ id: deleteTxId })}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              Xóa
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </Dialog>
+  );
+}
+
+function NewLoanDialog({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
+  const [form, setForm] = useState({
+    contractCode: '',
+    accountNumber: '',
+    currentBalance: undefined as number | undefined,
+    startDate: getTodayISO(),
+    termMonths: undefined as number | undefined,
+    interestRatePercent: undefined as number | undefined,
+    nextDueDate: getTodayISO(),
+    dueDateTouched: false,
+    notes: '',
+  });
+
+  // Auto-derive the due date from start date + term, unless the user has edited it directly
+  const applyTerm = (startDate: string, termMonths: number | undefined) => {
+    setForm((f) => ({
+      ...f,
+      startDate,
+      termMonths,
+      nextDueDate: termMonths && !f.dueDateTouched ? addMonthsISO(startDate, termMonths) : f.nextDueDate,
+    }));
+  };
+
+  const createMutation = trpc.loans.create.useMutation({
+    onSuccess: () => {
+      onCreated();
+      toast.success('Đã thêm khoản vay');
+    },
+    onError: (err) => toast.error(err.message),
+  });
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form.contractCode.trim()) {
+      toast.error('Vui lòng nhập mã hợp đồng');
+      return;
+    }
+    createMutation.mutate({
+      contractCode: form.contractCode.trim(),
+      accountNumber: form.accountNumber || undefined,
+      currentBalance: form.currentBalance || 0,
+      startDate: form.startDate || undefined,
+      termMonths: form.termMonths || undefined,
+      interestRatePercent: form.interestRatePercent,
+      nextDueDate: form.nextDueDate,
+      notes: form.notes || undefined,
+    });
+  };
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="max-w-md w-[calc(100%-2rem)] sm:w-full rounded-lg max-h-[85vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>Thêm khoản vay mới</DialogTitle>
+        </DialogHeader>
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div className="space-y-2">
+            <Label htmlFor="contractCode">Mã hợp đồng</Label>
+            <Input
+              id="contractCode"
+              value={form.contractCode}
+              onChange={(e) => setForm({ ...form, contractCode: e.target.value })}
+              required
+            />
+          </div>
+          <div className="space-y-2">
+            <Label>Số tiền giải ngân</Label>
+            <NumberInput
+              value={form.currentBalance}
+              onChange={(v) => setForm({ ...form, currentBalance: v })}
+              suffix="đ"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-2">
+              <Label>Ngày giải ngân</Label>
+              <ViDateInput value={form.startDate} onChange={(v) => applyTerm(v, form.termMonths)} />
+            </div>
+            <div className="space-y-2">
+              <Label>Thời hạn (tháng)</Label>
+              <NumberInput
+                value={form.termMonths}
+                onChange={(v) => applyTerm(form.startDate, v)}
+              />
+            </div>
+          </div>
+          <div className="space-y-2">
+            <Label>Lãi suất (%/năm)</Label>
+            <NumberInput
+              value={form.interestRatePercent}
+              onChange={(v) => setForm({ ...form, interestRatePercent: v })}
+              allowDecimals
+            />
+          </div>
+          <div className="space-y-2">
+            <Label>Ngày trả nợ tiếp theo</Label>
+            <ViDateInput
+              value={form.nextDueDate}
+              onChange={(v) => setForm({ ...form, nextDueDate: v, dueDateTouched: true })}
+            />
+          </div>
+          <div className="space-y-2">
+            <Label>Ghi chú</Label>
+            <Textarea
+              value={form.notes}
+              onChange={(e) => setForm({ ...form, notes: e.target.value })}
+              rows={2}
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={onClose}>Hủy</Button>
+            <Button type="submit" disabled={createMutation.isPending}>Thêm</Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}

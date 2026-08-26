@@ -27,6 +27,7 @@ import {
   Plus,
   Shield,
   KeyRound,
+  Landmark,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
@@ -46,6 +47,7 @@ export function Header() {
   const canViewUsers = isLoading || hasPermission('users', 'view');
   const canViewKiotViet = isLoading || hasAnyModulePermission('kiotviet');
   const canViewReports = isLoading || hasPermission('reports', 'view');
+  const canViewLoans = isLoading || hasPermission('loans', 'view');
 
   const handleLogout = async () => {
     setSessionHint(false);
@@ -98,6 +100,18 @@ export function Header() {
                   </Button>
                 </Link>
               )}
+              {canViewLoans && (
+                <Link href="/loans">
+                  <Button
+                    variant={pathname.startsWith('/loans') ? 'secondary' : 'ghost'}
+                    size="sm"
+                    className={cn(pathname.startsWith('/loans') && 'bg-primary/10 text-primary')}
+                  >
+                    <Landmark className="h-4 w-4 mr-2" />
+                    Khoản vay
+                  </Button>
+                </Link>
+              )}
               {canViewReports && (
                 <Link href="/reports">
                   <Button
@@ -145,7 +159,7 @@ export function Header() {
         className="fixed bottom-0 left-0 right-0 z-40 border-t bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60 md:hidden"
         style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 4px)' }}
       >
-        <div className="grid grid-cols-4 h-14">
+        <div className="grid grid-cols-5 h-14">
           {/* Sổ thu */}
           {canViewLedger && (
             <Link
@@ -171,6 +185,20 @@ export function Header() {
             >
               <BookOpen className="h-5 w-5" />
               Sổ chi
+            </Link>
+          )}
+
+          {/* Khoản vay */}
+          {canViewLoans && (
+            <Link
+              href="/loans"
+              className={cn(
+                'flex flex-col items-center justify-center gap-0.5 text-[10px]',
+                pathname.startsWith('/loans') ? 'text-primary' : 'text-muted-foreground'
+              )}
+            >
+              <Landmark className="h-5 w-5" />
+              Vay
             </Link>
           )}
 

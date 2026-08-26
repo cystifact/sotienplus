@@ -130,6 +130,24 @@ export function getLastMonthStartISO(): string {
   return `${prevYear}-${String(prevMonth).padStart(2, '0')}-01`;
 }
 
+/**
+ * Add N months to an ISO date string (YYYY-MM-DD). Clamps the day to the last day of the
+ * target month instead of letting it roll into the following month (e.g. 2026-01-31 + 1
+ * month -> 2026-02-28, not 2026-03-03/04).
+ */
+export function addMonthsISO(dateStr: string, months: number): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const totalMonths = (m - 1) + months;
+  const targetYear = y + Math.floor(totalMonths / 12);
+  const targetMonth = ((totalMonths % 12) + 12) % 12;
+  const lastDayOfTargetMonth = new Date(targetYear, targetMonth + 1, 0).getDate();
+  const date = new Date(targetYear, targetMonth, Math.min(d, lastDayOfTargetMonth));
+  const yy = date.getFullYear();
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const dd = String(date.getDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
 /** Get end of last month in Vietnam timezone */
 export function getLastMonthEndISO(): string {
   const { year, month } = parseVietnamToday();

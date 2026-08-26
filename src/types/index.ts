@@ -77,6 +77,40 @@ export interface ExpenseType {
   updatedBy?: string;
 }
 
+export interface Loan {
+  id: string; // = contractCode
+  contractCode: string;
+  accountNumber?: string;
+  currentBalance: number;
+  nextDueDate: string; // YYYY-MM-DD
+  startDate?: string | null; // YYYY-MM-DD — most recent disbursement date
+  termMonths?: number | null;
+  interestRatePercent?: number | null; // %/year
+  notes?: string | null;
+  isActive: boolean;
+  createdAt: FirebaseFirestore.Timestamp;
+  updatedAt: FirebaseFirestore.Timestamp;
+  createdBy: string;
+  updatedBy?: string;
+}
+
+export interface LoanTransaction {
+  id: string;
+  loanId: string | null;
+  date: string; // YYYY-MM-DD
+  type: 'disbursement' | 'repayment';
+  amount: number; // always positive; direction implied by `type`
+  counterpartyName?: string | null;
+  bankName?: string | null;
+  accountNumber?: string | null;
+  notes?: string | null;
+  source: 'import' | 'manual';
+  createdBy: string;
+  createdByName: string;
+  createdAt: FirebaseFirestore.Timestamp;
+  updatedAt: FirebaseFirestore.Timestamp;
+}
+
 export interface ExpenseRecord {
   id: string;
   date: string;

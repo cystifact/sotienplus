@@ -57,6 +57,12 @@ export const AVAILABLE_PERMISSIONS: Omit<Permission, 'granted'>[] = [
   // Báo Cáo
   { module: 'reports', action: 'view', label: 'Xem báo cáo' },
   { module: 'reports', action: 'import_kiotviet', label: 'Nhập dữ liệu từ KiotViet' },
+
+  // Khoản Vay
+  { module: 'loans', action: 'view', label: 'Xem khoản vay' },
+  { module: 'loans', action: 'create', label: 'Thêm khoản vay / giao dịch' },
+  { module: 'loans', action: 'edit', label: 'Sửa khoản vay' },
+  { module: 'loans', action: 'delete', label: 'Xóa giao dịch' },
 ];
 
 // Helper: create Permission[] with specific grants
@@ -80,6 +86,9 @@ export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     users: ['view'],
     kiotviet: [],
     reports: ['view'],
+    // Personal loan data — not part of the default manager grant; the admin turns it on
+    // per-person from Cài đặt > Người dùng for whoever should actually see it.
+    loans: [],
   }),
 
   staff: withGrants({
@@ -89,6 +98,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     users: [],
     kiotviet: [],
     reports: ['view'],
+    loans: [],
   }),
 };
 
@@ -100,6 +110,7 @@ export const MODULE_LABELS: Record<string, string> = {
   users: 'Quản Lý Người Dùng',
   kiotviet: 'KiotViet',
   reports: 'Báo Cáo',
+  loans: 'Khoản Vay',
 };
 
 // Get default permissions for a role
