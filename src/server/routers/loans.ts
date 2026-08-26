@@ -47,6 +47,8 @@ export const loansRouter = router({
     .input(
       z.object({
         contractCode: z.string().min(1).max(50),
+        borrowerName: z.string().max(200).optional(),
+        bankName: z.string().max(100).optional(),
         accountNumber: z.string().max(50).optional(),
         currentBalance: z.number().min(0),
         startDate: isoDate.optional(),
@@ -67,6 +69,8 @@ export const loansRouter = router({
       const now = FieldValue.serverTimestamp();
       await docRef.set({
         contractCode: input.contractCode,
+        borrowerName: input.borrowerName || null,
+        bankName: input.bankName || null,
         accountNumber: input.accountNumber || null,
         currentBalance: input.currentBalance,
         startDate: input.startDate || null,
@@ -89,6 +93,8 @@ export const loansRouter = router({
     .input(
       z.object({
         id: z.string(),
+        borrowerName: z.string().max(200).optional(),
+        bankName: z.string().max(100).optional(),
         accountNumber: z.string().max(50).optional(),
         currentBalance: z.number().min(0).optional(),
         startDate: isoDate.optional(),
@@ -112,6 +118,8 @@ export const loansRouter = router({
         updatedAt: FieldValue.serverTimestamp(),
         updatedBy: ctx.userData!.id,
       };
+      if (updateData.borrowerName !== undefined) firestoreUpdate.borrowerName = updateData.borrowerName || null;
+      if (updateData.bankName !== undefined) firestoreUpdate.bankName = updateData.bankName || null;
       if (updateData.accountNumber !== undefined) firestoreUpdate.accountNumber = updateData.accountNumber || null;
       if (updateData.currentBalance !== undefined) firestoreUpdate.currentBalance = updateData.currentBalance;
       if (updateData.startDate !== undefined) firestoreUpdate.startDate = updateData.startDate || null;

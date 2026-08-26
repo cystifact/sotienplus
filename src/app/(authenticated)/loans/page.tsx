@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { trpc } from '@/lib/trpc';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -26,11 +26,13 @@ import {
 import { PlusCircle, AlertTriangle, Trash2, Landmark, ChevronDown, ChevronUp } from 'lucide-react';
 import { toast } from 'sonner';
 import { useCurrentUserPermissions } from '@/hooks/use-current-user-permissions';
-import { addMonthsISO, cn, formatCurrency, formatDate, getTodayISO } from '@/lib/utils';
+import { addMonthsISO, cn, estimateInterest, formatCurrency, formatDate, getTodayISO } from '@/lib/utils';
 
 interface LoanData {
   id: string;
   contractCode: string;
+  borrowerName?: string | null;
+  bankName?: string | null;
   accountNumber?: string | null;
   currentBalance: number;
   nextDueDate: string;
@@ -75,6 +77,14 @@ function DueBadge({ dateStr }: { dateStr: string }) {
   return <Badge variant="secondary" className="whitespace-nowrap">Còn {days} ngày</Badge>;
 }
 
+const LOANS_PROFILE_STORAGE_KEY = 'sotienplus-loans-profile';
+
+/** Groups loans into "who owes whom" portfolios — a personal loan under one bank is a
+ * completely different book from a company loan under another bank. */
+function profileKeyOf(l: Pick<LoanData, 'borrowerName' | 'bankName'>): string {
+  return `${l.borrowerName || 'Chưa đặt tên'}||${l.bankName || 'Chưa rõ ngân hàng'}`;
+}
+
 export default function LoansPage() {
   const { hasPermission, isLoading } = useCurrentUserPermissions();
 
@@ -110,8 +120,38 @@ function LoansContent({ canCreate, canEdit, canDelete }: { canCreate: boolean; c
   const [selectedLoan, setSelectedLoan] = useState<LoanData | null>(null);
   const [newLoanOpen, setNewLoanOpen] = useState(false);
   const [dueSoonCollapsed, setDueSoonCollapsed] = useState(false);
+  const [profileKey, setProfileKey] = useState<string | null>(null);
 
-  const typedLoans = (loans as LoanData[] | undefined) || [];
+  const allLoans = (loans as LoanData[] | undefined) || [];
+  const profiles = useMemo(() => {
+    const map = new Map<string, { key: string; label: string }>();
+    for (const l of allLoans) {
+      const key = profileKeyOf(l);
+      if (!map.has(key)) {
+        map.set(key, { key, label: `${l.borrowerName || 'Chưa đặt tên'} · ${l.bankName || 'Chưa rõ ngân hàng'}` });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.label.localeCompare(b.label));
+  }, [allLoans]);
+
+  // Pick the current portfolio once loans load: whatever was last viewed (persisted per
+  // browser), falling back to the first one — never blend two portfolios together.
+  useEffect(() => {
+    if (profileKey || profiles.length === 0) return;
+    let saved: string | null = null;
+    try { saved = localStorage.getItem(LOANS_PROFILE_STORAGE_KEY); } catch { /* ignore */ }
+    setProfileKey(profiles.some((p) => p.key === saved) ? saved! : profiles[0].key);
+  }, [profiles, profileKey]);
+
+  const handleProfileChange = (key: string) => {
+    setProfileKey(key);
+    try { localStorage.setItem(LOANS_PROFILE_STORAGE_KEY, key); } catch { /* ignore */ }
+  };
+
+  const typedLoans = useMemo(
+    () => profileKey ? allLoans.filter((l) => profileKeyOf(l) === profileKey) : [],
+    [allLoans, profileKey]
+  );
   const activeLoans = useMemo(() => typedLoans.filter((l) => l.isActive), [typedLoans]);
   const closedLoans = useMemo(() => typedLoans.filter((l) => !l.isActive), [typedLoans]);
 
@@ -124,22 +164,44 @@ function LoansContent({ canCreate, canEdit, canDelete }: { canCreate: boolean; c
     [activeLoans]
   );
 
+  const today = getTodayISO();
+  const loansWithRate = useMemo(() => activeLoans.filter((l) => !!l.interestRatePercent), [activeLoans]);
+  const interestEstimate = useMemo(
+    () => loansWithRate.reduce((sum, l) => sum + estimateInterest(l.currentBalance, l.interestRatePercent!, today).amount, 0),
+    [loansWithRate, today]
+  );
+  const missingRateCount = activeLoans.length - loansWithRate.length;
+
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
         <h1 className="text-lg sm:text-2xl font-bold flex items-center gap-2">
           <Landmark className="w-5 h-5 sm:w-6 sm:h-6" />
           Khoản vay
         </h1>
-        {canCreate && (
-          <Button size="sm" onClick={() => setNewLoanOpen(true)}>
-            <PlusCircle className="w-4 h-4 mr-1" />
-            Thêm khoản vay
-          </Button>
-        )}
+        <div className="flex items-center gap-2">
+          {profiles.length > 0 && (
+            <Select value={profileKey ?? undefined} onValueChange={handleProfileChange}>
+              <SelectTrigger className="w-[220px] h-9">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {profiles.map((p) => (
+                  <SelectItem key={p.key} value={p.key}>{p.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+          {canCreate && (
+            <Button size="sm" onClick={() => setNewLoanOpen(true)}>
+              <PlusCircle className="w-4 h-4 mr-1" />
+              Thêm khoản vay
+            </Button>
+          )}
+        </div>
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <Card className="col-span-2 sm:col-span-1">
           <CardContent className="p-4">
             <p className="text-xs text-muted-foreground">Tổng dư nợ</p>
@@ -158,6 +220,15 @@ function LoansContent({ canCreate, canEdit, canDelete }: { canCreate: boolean; c
             <p className={cn('text-lg sm:text-xl font-bold', dueSoon.length > 0 && 'text-amber-600')}>
               {dueSoon.length} khoản
             </p>
+          </CardContent>
+        </Card>
+        <Card className="col-span-2 sm:col-span-1">
+          <CardContent className="p-4">
+            <p className="text-xs text-muted-foreground">Lãi ước tính kỳ này</p>
+            <p className="text-lg sm:text-xl font-bold">{formatCurrency(interestEstimate)}</p>
+            {missingRateCount > 0 && (
+              <p className="text-[11px] text-muted-foreground">{missingRateCount} khoản chưa có lãi suất</p>
+            )}
           </CardContent>
         </Card>
       </div>
@@ -234,6 +305,8 @@ function LoansContent({ canCreate, canEdit, canDelete }: { canCreate: boolean; c
 
       {newLoanOpen && (
         <NewLoanDialog
+          defaultBorrowerName={typedLoans[0]?.borrowerName || ''}
+          defaultBankName={typedLoans[0]?.bankName || ''}
           onClose={() => setNewLoanOpen(false)}
           onCreated={() => {
             utils.loans.list.invalidate();
@@ -254,7 +327,7 @@ function LoanTable({ loans, onRowClick, muted }: { loans: LoanData[]; onRowClick
             <TableRow className="bg-primary/10">
               <TableHead className="font-semibold">Mã hợp đồng</TableHead>
               <TableHead className="font-semibold text-right">Dư nợ</TableHead>
-              <TableHead className="font-semibold">Ngày trả nợ tiếp theo</TableHead>
+              <TableHead className="font-semibold">Ngày đến hạn</TableHead>
               <TableHead className="font-semibold">Ghi chú</TableHead>
             </TableRow>
           </TableHeader>
@@ -319,6 +392,8 @@ function LoanDetailDialog({
   const { data: transactions, isLoading: txLoading } = trpc.loans.listTransactions.useQuery({ loanId: loan.id });
 
   const [contractCode, setContractCode] = useState(loan.contractCode);
+  const [borrowerName, setBorrowerName] = useState(loan.borrowerName || '');
+  const [bankName, setBankName] = useState(loan.bankName || '');
   const [nextDueDate, setNextDueDate] = useState(loan.nextDueDate);
   const [notes, setNotes] = useState(loan.notes || '');
   const [balanceOverride, setBalanceOverride] = useState<number | undefined>(undefined);
@@ -348,6 +423,7 @@ function LoanDetailDialog({
       utils.loans.list.invalidate();
       onUpdated();
       toast.success('Đã cập nhật khoản vay');
+      onClose();
     },
     onError: (err) => toast.error(err.message),
   });
@@ -409,6 +485,8 @@ function LoanDetailDialog({
 
     updateMutation.mutate({
       id: targetId,
+      borrowerName: borrowerName || undefined,
+      bankName: bankName || undefined,
       nextDueDate,
       notes: notes || undefined,
       isActive,
@@ -462,6 +540,26 @@ function LoanDetailDialog({
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-2">
+              <Label>Người/đơn vị đứng vay</Label>
+              <Input
+                value={borrowerName}
+                onChange={(e) => setBorrowerName(e.target.value)}
+                disabled={!canEdit}
+                placeholder="Tên cá nhân hoặc công ty"
+              />
+            </div>
+            <div className="space-y-2">
+              <Label>Ngân hàng</Label>
+              <Input
+                value={bankName}
+                onChange={(e) => setBankName(e.target.value)}
+                disabled={!canEdit}
+                placeholder="Vietinbank, Vietcombank..."
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-2">
               <Label>Dư nợ hiện tại</Label>
               <NumberInput
                 value={balanceOverride !== undefined ? balanceOverride : liveBalance}
@@ -471,7 +569,7 @@ function LoanDetailDialog({
               />
             </div>
             <div className="space-y-2">
-              <Label>Ngày trả nợ tiếp theo</Label>
+              <Label>Ngày đến hạn</Label>
               <ViDateInput value={nextDueDate} onChange={setNextDueDate} disabled={!canEdit} />
             </div>
             <div className="space-y-2">
@@ -483,6 +581,14 @@ function LoanDetailDialog({
               <NumberInput value={interestRatePercent} onChange={setInterestRatePercent} allowDecimals disabled={!canEdit} />
             </div>
           </div>
+          {!!interestRatePercent && (
+            <p className="text-xs text-muted-foreground">
+              → Lãi ước tính kỳ này ({(() => { const p = estimateInterest(liveBalance, interestRatePercent, getTodayISO()); return `${formatDate(p.periodStart)} – ${formatDate(p.periodEnd)}`; })()}):{' '}
+              <span className="font-medium text-foreground">
+                {formatCurrency(estimateInterest(liveBalance, interestRatePercent, getTodayISO()).amount)}
+              </span>
+            </p>
+          )}
           <div className="space-y-2">
             <Label>Ghi chú</Label>
             <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} disabled={!canEdit} rows={2} />
@@ -645,9 +751,13 @@ function LoanDetailDialog({
   );
 }
 
-function NewLoanDialog({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
+function NewLoanDialog({
+  defaultBorrowerName, defaultBankName, onClose, onCreated,
+}: { defaultBorrowerName: string; defaultBankName: string; onClose: () => void; onCreated: () => void }) {
   const [form, setForm] = useState({
     contractCode: '',
+    borrowerName: defaultBorrowerName,
+    bankName: defaultBankName,
     accountNumber: '',
     currentBalance: undefined as number | undefined,
     startDate: getTodayISO(),
@@ -684,6 +794,8 @@ function NewLoanDialog({ onClose, onCreated }: { onClose: () => void; onCreated:
     }
     createMutation.mutate({
       contractCode: form.contractCode.trim(),
+      borrowerName: form.borrowerName || undefined,
+      bankName: form.bankName || undefined,
       accountNumber: form.accountNumber || undefined,
       currentBalance: form.currentBalance || 0,
       startDate: form.startDate || undefined,
@@ -709,6 +821,24 @@ function NewLoanDialog({ onClose, onCreated }: { onClose: () => void; onCreated:
               onChange={(e) => setForm({ ...form, contractCode: e.target.value })}
               required
             />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-2">
+              <Label>Người/đơn vị đứng vay</Label>
+              <Input
+                value={form.borrowerName}
+                onChange={(e) => setForm({ ...form, borrowerName: e.target.value })}
+                placeholder="Tên cá nhân hoặc công ty"
+              />
+            </div>
+            <div className="space-y-2">
+              <Label>Ngân hàng</Label>
+              <Input
+                value={form.bankName}
+                onChange={(e) => setForm({ ...form, bankName: e.target.value })}
+                placeholder="Vietinbank..."
+              />
+            </div>
           </div>
           <div className="space-y-2">
             <Label>Số tiền giải ngân</Label>
@@ -740,7 +870,7 @@ function NewLoanDialog({ onClose, onCreated }: { onClose: () => void; onCreated:
             />
           </div>
           <div className="space-y-2">
-            <Label>Ngày trả nợ tiếp theo</Label>
+            <Label>Ngày đến hạn</Label>
             <ViDateInput
               value={form.nextDueDate}
               onChange={(v) => setForm({ ...form, nextDueDate: v, dueDateTouched: true })}

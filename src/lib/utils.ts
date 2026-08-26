@@ -148,6 +148,41 @@ export function addMonthsISO(dateStr: string, months: number): string {
   return `${yy}-${mm}-${dd}`;
 }
 
+/**
+ * The current bank interest period around a fixed monthly billing day (e.g. banks that
+ * charge loan interest on the 20th of each month): the most recent billing day on/before
+ * `referenceDateISO` as periodStart, and the next billing day after that as periodEnd.
+ */
+export function getInterestPeriod(referenceDateISO: string, billingDay: number = 20) {
+  const [y, m, d] = referenceDateISO.split('-').map(Number);
+  // periodEnd is the next billing day strictly after the reference date
+  let endY = y;
+  let endM = m;
+  if (d >= billingDay) {
+    endM += 1;
+    if (endM > 12) { endM = 1; endY += 1; }
+  }
+  let startY = endY;
+  let startM = endM - 1;
+  if (startM < 1) { startM = 12; startY -= 1; }
+
+  const periodStart = `${startY}-${String(startM).padStart(2, '0')}-${String(billingDay).padStart(2, '0')}`;
+  const periodEnd = `${endY}-${String(endM).padStart(2, '0')}-${String(billingDay).padStart(2, '0')}`;
+  const days = Math.round((new Date(periodEnd).getTime() - new Date(periodStart).getTime()) / 86400000);
+  return { periodStart, periodEnd, days };
+}
+
+/**
+ * Simple-interest estimate for the current billing period: balance × annual rate × days/365.
+ * This is an approximation (actual bank formulas may use 360-day years or daily balance
+ * changes) — good enough for cash-flow planning, not for reconciling with the bank's statement.
+ */
+export function estimateInterest(balance: number, ratePercent: number, referenceDateISO: string, billingDay: number = 20) {
+  const period = getInterestPeriod(referenceDateISO, billingDay);
+  const amount = balance * (ratePercent / 100) * (period.days / 365);
+  return { ...period, amount };
+}
+
 /** Get end of last month in Vietnam timezone */
 export function getLastMonthEndISO(): string {
   const { year, month } = parseVietnamToday();

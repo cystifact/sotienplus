@@ -80,6 +80,8 @@ export interface ExpenseType {
 export interface Loan {
   id: string; // = contractCode
   contractCode: string;
+  borrowerName?: string | null; // who the loan is under — personal name or company name
+  bankName?: string | null;
   accountNumber?: string;
   currentBalance: number;
   nextDueDate: string; // YYYY-MM-DD
