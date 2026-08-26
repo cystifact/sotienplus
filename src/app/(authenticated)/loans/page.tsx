@@ -180,8 +180,8 @@ function LoansContent({ canCreate, canEdit, canDelete }: { canCreate: boolean; c
           Khoản vay
         </h1>
         <div className="flex items-center gap-2">
-          {profiles.length > 0 && (
-            <Select value={profileKey ?? undefined} onValueChange={handleProfileChange}>
+          {profileKey && profiles.length > 0 && (
+            <Select value={profileKey} onValueChange={handleProfileChange}>
               <SelectTrigger className="w-[220px] h-9">
                 <SelectValue />
               </SelectTrigger>
