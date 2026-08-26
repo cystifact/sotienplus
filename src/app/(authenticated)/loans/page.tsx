@@ -23,7 +23,7 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { PlusCircle, AlertTriangle, Trash2, Landmark } from 'lucide-react';
+import { PlusCircle, AlertTriangle, Trash2, Landmark, ChevronDown, ChevronUp } from 'lucide-react';
 import { toast } from 'sonner';
 import { useCurrentUserPermissions } from '@/hooks/use-current-user-permissions';
 import { addMonthsISO, cn, formatCurrency, formatDate, getTodayISO } from '@/lib/utils';
@@ -109,6 +109,7 @@ function LoansContent({ canCreate, canEdit, canDelete }: { canCreate: boolean; c
 
   const [selectedLoan, setSelectedLoan] = useState<LoanData | null>(null);
   const [newLoanOpen, setNewLoanOpen] = useState(false);
+  const [dueSoonCollapsed, setDueSoonCollapsed] = useState(false);
 
   const typedLoans = (loans as LoanData[] | undefined) || [];
   const activeLoans = useMemo(() => typedLoans.filter((l) => l.isActive), [typedLoans]);
@@ -164,27 +165,36 @@ function LoansContent({ canCreate, canEdit, canDelete }: { canCreate: boolean; c
       {dueSoon.length > 0 && (
         <Card className="border-amber-300 bg-amber-50">
           <CardContent className="p-4 space-y-2">
-            <div className="flex items-center gap-2 font-medium text-amber-800">
-              <AlertTriangle className="w-4 h-4" />
-              Sắp đến hạn trả nợ
-            </div>
-            <div className="space-y-1">
-              {dueSoon.map((l) => (
-                <button
-                  key={l.id}
-                  onClick={() => setSelectedLoan(l)}
-                  className="flex w-full flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-2 text-sm py-1 text-left hover:underline"
-                >
-                  <span className="truncate">
-                    HĐ ...{l.contractCode.slice(-6)} — {formatCurrency(l.currentBalance)}
-                  </span>
-                  <span className="flex items-center gap-2 shrink-0">
-                    {formatDate(l.nextDueDate)}
-                    <DueBadge dateStr={l.nextDueDate} />
-                  </span>
-                </button>
-              ))}
-            </div>
+            <button
+              type="button"
+              onClick={() => setDueSoonCollapsed((v) => !v)}
+              className="flex w-full items-center justify-between gap-2 font-medium text-amber-800"
+            >
+              <span className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4" />
+                Sắp đến hạn trả nợ ({dueSoon.length})
+              </span>
+              {dueSoonCollapsed ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
+            </button>
+            {!dueSoonCollapsed && (
+              <div className="space-y-1">
+                {dueSoon.map((l) => (
+                  <button
+                    key={l.id}
+                    onClick={() => setSelectedLoan(l)}
+                    className="flex w-full flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-2 text-sm py-1 text-left hover:underline"
+                  >
+                    <span className="truncate">
+                      HĐ ...{l.contractCode.slice(-6)} — {formatCurrency(l.currentBalance)}
+                    </span>
+                    <span className="flex items-center gap-2 shrink-0">
+                      {formatDate(l.nextDueDate)}
+                      <DueBadge dateStr={l.nextDueDate} />
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
           </CardContent>
         </Card>
       )}
