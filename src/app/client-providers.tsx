@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef } from 'react';
-import { Toaster } from 'sonner';
+import { Toaster, toast } from 'sonner';
 import TRPCProvider from '@/_trpc/Provider';
 import { auth } from '@/lib/firebase';
 import { useAuthStore, setSessionHint } from '@/lib/auth-store';
@@ -140,34 +140,44 @@ function useChunkErrorRecovery() {
   }, []);
 }
 
+function notifyUpdateAvailable() {
+  toast('Có bản cập nhật mới cho SoTienPlus', {
+    id: 'sw-update-available', // reused id — never stacks a second toast
+    description: 'Tải lại để dùng bản mới nhất.',
+    duration: Infinity,
+    action: {
+      label: 'Tải lại ngay',
+      onClick: () => window.location.reload(),
+    },
+  });
+}
+
 /**
- * Auto-reload when a new service worker activates after deploy, and poll for
- * updates whenever the PWA is brought back to the foreground. Prevents blank
- * screen caused by stale SW serving old assets — common on iOS PWAs that stay
- * suspended for hours/days between launches.
+ * Notify (don't auto-reload) when a new service worker activates after deploy, and poll for
+ * updates whenever the PWA is brought back to the foreground. A background update isn't
+ * urgent — silently reloading can interrupt whatever the user is doing (reading a dialog,
+ * mid-scroll), so this surfaces a persistent toast with a "Tải lại ngay" button instead and
+ * lets them choose when. (Contrast with useChunkErrorRecovery below, which reloads
+ * immediately without asking — there the app has already crashed, so there's nothing left
+ * to interrupt.)
  */
 function useServiceWorkerUpdate() {
   useEffect(() => {
     if (!('serviceWorker' in navigator)) return;
 
-    const isUserBusy = () => {
-      const active = document.activeElement as HTMLElement | null;
-      const tag = active?.tagName;
-      return (
-        tag === 'INPUT' ||
-        tag === 'TEXTAREA' ||
-        tag === 'SELECT' ||
-        active?.isContentEditable === true
-      );
-    };
-
     let registration: ServiceWorkerRegistration | null = null;
+    let notified = false;
+    const notifyOnce = () => {
+      if (notified) return;
+      notified = true;
+      notifyUpdateAvailable();
+    };
 
     const watchInstalling = (worker: ServiceWorker | null) => {
       if (!worker) return;
       worker.addEventListener('statechange', () => {
         if (worker.state === 'activated' && navigator.serviceWorker.controller) {
-          if (!isUserBusy()) window.location.reload();
+          notifyOnce();
         }
       });
     };
@@ -175,10 +185,10 @@ function useServiceWorkerUpdate() {
     navigator.serviceWorker.ready.then((reg) => {
       registration = reg;
       reg.addEventListener('updatefound', () => watchInstalling(reg.installing));
-      // If an update was already waiting when the page loaded (PWA reopened
-      // after a deploy that finished while the app was backgrounded).
-      if (reg.waiting && navigator.serviceWorker.controller && !isUserBusy()) {
-        window.location.reload();
+      // An update was already waiting when the page loaded (PWA reopened after a deploy
+      // that finished while the app was backgrounded).
+      if (reg.waiting && navigator.serviceWorker.controller) {
+        notifyOnce();
       }
     });
 
