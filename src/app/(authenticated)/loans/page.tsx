@@ -173,7 +173,7 @@ function LoansContent({ canCreate, canEdit, canDelete }: { canCreate: boolean; c
 
   const [selectedLoan, setSelectedLoan] = useState<LoanData | null>(null);
   const [newLoanOpen, setNewLoanOpen] = useState(false);
-  const [dueSoonCollapsed, setDueSoonCollapsed] = useState(false);
+  const [dueSoonDialogOpen, setDueSoonDialogOpen] = useState(false);
   const [sort, setSort] = useState<SortState>({ column: 'nextDueDate', dir: 'asc' });
 
   const handleSort = (column: SortColumn) => {
@@ -301,7 +301,13 @@ function LoansContent({ canCreate, canEdit, canDelete }: { canCreate: boolean; c
             <p className="text-lg sm:text-xl font-bold">{activeLoans.length} khoản</p>
           </CardContent>
         </Card>
-        <Card>
+        <Card
+          role="button"
+          tabIndex={0}
+          onClick={() => setDueSoonDialogOpen(true)}
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setDueSoonDialogOpen(true); }}
+          className="cursor-pointer hover:bg-accent/50 transition-colors"
+        >
           <CardContent className="p-4">
             <p className="text-xs text-muted-foreground">Sắp đến hạn (≤7 ngày)</p>
             <p className={cn('text-lg sm:text-xl font-bold', dueSoon.length > 0 && 'text-amber-600')}>
@@ -320,26 +326,23 @@ function LoansContent({ canCreate, canEdit, canDelete }: { canCreate: boolean; c
         </Card>
       </div>
 
-      {dueSoon.length > 0 && (
-        <Card className="border-amber-300 bg-amber-50">
-          <CardContent className="p-4 space-y-2">
-            <button
-              type="button"
-              onClick={() => setDueSoonCollapsed((v) => !v)}
-              className="flex w-full items-center justify-between gap-2 font-medium text-amber-800"
-            >
-              <span className="flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4" />
-                Sắp đến hạn trả nợ ({dueSoon.length})
-              </span>
-              {dueSoonCollapsed ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
-            </button>
-            {!dueSoonCollapsed && (
+      <Dialog open={dueSoonDialogOpen} onOpenChange={setDueSoonDialogOpen}>
+        <DialogContent className="max-w-lg w-[calc(100%-2rem)] sm:w-full rounded-lg max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600" />
+              Lịch trả nợ sắp tới
+            </DialogTitle>
+          </DialogHeader>
+
+          <div className="space-y-2">
+            <p className="text-sm font-medium text-amber-800">Sắp đến hạn trong 7 ngày ({dueSoon.length})</p>
+            {dueSoon.length > 0 ? (
               <div className="space-y-1">
                 {dueSoon.map((l) => (
                   <button
                     key={l.id}
-                    onClick={() => setSelectedLoan(l)}
+                    onClick={() => { setSelectedLoan(l); setDueSoonDialogOpen(false); }}
                     className="flex w-full flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-2 text-sm py-1 text-left hover:underline"
                   >
                     <span className="truncate">
@@ -352,61 +355,63 @@ function LoansContent({ canCreate, canEdit, canDelete }: { canCreate: boolean; c
                   </button>
                 ))}
               </div>
+            ) : (
+              <p className="text-sm text-muted-foreground">Không có khoản nào sắp đến hạn.</p>
             )}
-          </CardContent>
-        </Card>
-      )}
+          </div>
 
-      {monthlyBreakdown.length > 0 && (
-        <Card>
-          <CardContent className="p-4 space-y-2">
-            <p className="font-medium flex items-center gap-2">
+          <div className="border-t pt-3 space-y-2">
+            <p className="text-sm font-medium flex items-center gap-2">
               <CalendarRange className="w-4 h-4" />
               Tổng hợp theo tháng đến hạn
             </p>
-            <div className="space-y-1.5">
-              {monthlyBreakdown.map((g) => {
-                const expanded = expandedMonths.has(g.month);
-                return (
-                  <div key={g.month} className="rounded-lg border">
-                    <button
-                      type="button"
-                      onClick={() => toggleMonth(g.month)}
-                      className="flex w-full items-center justify-between gap-2 p-2.5 text-sm hover:bg-accent/50"
-                    >
-                      <span className="flex items-center gap-2">
-                        {expanded ? <ChevronUp className="w-3.5 h-3.5 shrink-0" /> : <ChevronDown className="w-3.5 h-3.5 shrink-0" />}
-                        <span className="font-medium">{g.label}</span>
-                        <span className="text-muted-foreground text-xs">({g.loans.length} khoản)</span>
-                      </span>
-                      <span className="font-semibold shrink-0">{formatCurrency(g.totalBalance)}</span>
-                    </button>
-                    {expanded && (
-                      <div className="border-t px-2.5 py-1.5 space-y-1">
-                        {g.loans.map((l) => (
-                          <button
-                            key={l.id}
-                            onClick={() => setSelectedLoan(l)}
-                            className="flex w-full flex-col sm:flex-row sm:items-center sm:justify-between gap-1 text-xs py-1 text-left hover:underline"
-                          >
-                            <span className="truncate">
-                              HĐ ...{l.contractCode.slice(-6)} — {formatCurrency(l.currentBalance)}
-                            </span>
-                            <span className="flex items-center gap-2 shrink-0">
-                              {formatDate(l.nextDueDate)}
-                              <DueBadge dateStr={l.nextDueDate} />
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </CardContent>
-        </Card>
-      )}
+            {monthlyBreakdown.length > 0 ? (
+              <div className="space-y-1.5">
+                {monthlyBreakdown.map((g) => {
+                  const expanded = expandedMonths.has(g.month);
+                  return (
+                    <div key={g.month} className="rounded-lg border">
+                      <button
+                        type="button"
+                        onClick={() => toggleMonth(g.month)}
+                        className="flex w-full items-center justify-between gap-2 p-2.5 text-sm hover:bg-accent/50"
+                      >
+                        <span className="flex items-center gap-2">
+                          {expanded ? <ChevronUp className="w-3.5 h-3.5 shrink-0" /> : <ChevronDown className="w-3.5 h-3.5 shrink-0" />}
+                          <span className="font-medium">{g.label}</span>
+                          <span className="text-muted-foreground text-xs">({g.loans.length} khoản)</span>
+                        </span>
+                        <span className="font-semibold shrink-0">{formatCurrency(g.totalBalance)}</span>
+                      </button>
+                      {expanded && (
+                        <div className="border-t px-2.5 py-1.5 space-y-1">
+                          {g.loans.map((l) => (
+                            <button
+                              key={l.id}
+                              onClick={() => { setSelectedLoan(l); setDueSoonDialogOpen(false); }}
+                              className="flex w-full flex-col sm:flex-row sm:items-center sm:justify-between gap-1 text-xs py-1 text-left hover:underline"
+                            >
+                              <span className="truncate">
+                                HĐ ...{l.contractCode.slice(-6)} — {formatCurrency(l.currentBalance)}
+                              </span>
+                              <span className="flex items-center gap-2 shrink-0">
+                                {formatDate(l.nextDueDate)}
+                                <DueBadge dateStr={l.nextDueDate} />
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-sm text-muted-foreground">Chưa có khoản vay nào.</p>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {isLoading ? (
         <div className="flex items-center justify-center py-8">
