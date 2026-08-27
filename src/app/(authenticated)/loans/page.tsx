@@ -23,7 +23,7 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { PlusCircle, AlertTriangle, Trash2, Landmark, ChevronDown, ChevronUp, ChevronsUpDown } from 'lucide-react';
+import { PlusCircle, AlertTriangle, Trash2, Landmark, ChevronDown, ChevronUp, ChevronsUpDown, CalendarRange } from 'lucide-react';
 import { toast } from 'sonner';
 import { useCurrentUserPermissions } from '@/hooks/use-current-user-permissions';
 import { addMonthsISO, cn, estimateInterest, formatCurrency, formatDate, getTodayISO } from '@/lib/utils';
@@ -54,6 +54,11 @@ interface LoanTransactionData {
   accountNumber?: string | null;
   notes?: string | null;
   source: 'import' | 'manual';
+}
+
+function formatMonthLabel(yearMonth: string): string {
+  const [y, m] = yearMonth.split('-');
+  return `Tháng ${Number(m)}/${y}`;
 }
 
 function daysUntil(dateStr: string): number {
@@ -220,6 +225,32 @@ function LoansContent({ canCreate, canEdit, canDelete }: { canCreate: boolean; c
     [activeLoans]
   );
 
+  const monthlyBreakdown = useMemo(() => {
+    const byMonth = new Map<string, LoanData[]>();
+    for (const l of activeLoans) {
+      const month = l.nextDueDate.slice(0, 7); // YYYY-MM
+      const arr = byMonth.get(month) || [];
+      arr.push(l);
+      byMonth.set(month, arr);
+    }
+    return Array.from(byMonth.entries())
+      .map(([month, monthLoans]) => ({
+        month,
+        label: formatMonthLabel(month),
+        totalBalance: monthLoans.reduce((sum, l) => sum + l.currentBalance, 0),
+        loans: [...monthLoans].sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate)),
+      }))
+      .sort((a, b) => a.month.localeCompare(b.month));
+  }, [activeLoans]);
+  const [expandedMonths, setExpandedMonths] = useState<Set<string>>(new Set());
+  const toggleMonth = (month: string) => {
+    setExpandedMonths((prev) => {
+      const next = new Set(prev);
+      if (next.has(month)) next.delete(month); else next.add(month);
+      return next;
+    });
+  };
+
   const today = getTodayISO();
   const loansWithRate = useMemo(() => activeLoans.filter((l) => !!l.interestRatePercent), [activeLoans]);
   const interestEstimate = useMemo(
@@ -322,6 +353,57 @@ function LoansContent({ canCreate, canEdit, canDelete }: { canCreate: boolean; c
                 ))}
               </div>
             )}
+          </CardContent>
+        </Card>
+      )}
+
+      {monthlyBreakdown.length > 0 && (
+        <Card>
+          <CardContent className="p-4 space-y-2">
+            <p className="font-medium flex items-center gap-2">
+              <CalendarRange className="w-4 h-4" />
+              Tổng hợp theo tháng đến hạn
+            </p>
+            <div className="space-y-1.5">
+              {monthlyBreakdown.map((g) => {
+                const expanded = expandedMonths.has(g.month);
+                return (
+                  <div key={g.month} className="rounded-lg border">
+                    <button
+                      type="button"
+                      onClick={() => toggleMonth(g.month)}
+                      className="flex w-full items-center justify-between gap-2 p-2.5 text-sm hover:bg-accent/50"
+                    >
+                      <span className="flex items-center gap-2">
+                        {expanded ? <ChevronUp className="w-3.5 h-3.5 shrink-0" /> : <ChevronDown className="w-3.5 h-3.5 shrink-0" />}
+                        <span className="font-medium">{g.label}</span>
+                        <span className="text-muted-foreground text-xs">({g.loans.length} khoản)</span>
+                      </span>
+                      <span className="font-semibold shrink-0">{formatCurrency(g.totalBalance)}</span>
+                    </button>
+                    {expanded && (
+                      <div className="border-t px-2.5 py-1.5 space-y-1">
+                        {g.loans.map((l) => (
+                          <button
+                            key={l.id}
+                            onClick={() => setSelectedLoan(l)}
+                            className="flex w-full flex-col sm:flex-row sm:items-center sm:justify-between gap-1 text-xs py-1 text-left hover:underline"
+                          >
+                            <span className="truncate">
+                              HĐ ...{l.contractCode.slice(-6)} — {formatCurrency(l.currentBalance)}
+                            </span>
+                            <span className="flex items-center gap-2 shrink-0">
+                              {formatDate(l.nextDueDate)}
+                              <DueBadge dateStr={l.nextDueDate} />
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </CardContent>
         </Card>
       )}
