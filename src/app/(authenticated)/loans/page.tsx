@@ -23,7 +23,7 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { PlusCircle, AlertTriangle, Trash2, Landmark, ChevronDown, ChevronUp } from 'lucide-react';
+import { PlusCircle, AlertTriangle, Trash2, Landmark, ChevronDown, ChevronUp, ChevronsUpDown } from 'lucide-react';
 import { toast } from 'sonner';
 import { useCurrentUserPermissions } from '@/hooks/use-current-user-permissions';
 import { addMonthsISO, cn, estimateInterest, formatCurrency, formatDate, getTodayISO } from '@/lib/utils';
@@ -85,6 +85,55 @@ function profileKeyOf(l: Pick<LoanData, 'borrowerName' | 'bankName'>): string {
   return `${l.borrowerName || 'Chưa đặt tên'}||${l.bankName || 'Chưa rõ ngân hàng'}`;
 }
 
+type SortColumn = 'contractCode' | 'currentBalance' | 'interestRatePercent' | 'monthlyInterest' | 'nextDueDate' | 'notes';
+type SortState = { column: SortColumn; dir: 'asc' | 'desc' };
+
+function monthlyInterestOf(l: LoanData, today: string): number | null {
+  return l.interestRatePercent ? estimateInterest(l.currentBalance, l.interestRatePercent, today).amount : null;
+}
+
+/** Missing values (no rate, no note) always sort to the bottom, regardless of direction —
+ * only the non-missing values actually swap order between asc/desc. */
+function sortLoans(loans: LoanData[], sort: SortState, today: string): LoanData[] {
+  const sign = sort.dir === 'asc' ? 1 : -1;
+  return [...loans].sort((a, b) => {
+    switch (sort.column) {
+      case 'contractCode':
+        return sign * a.contractCode.localeCompare(b.contractCode);
+      case 'currentBalance':
+        return sign * (a.currentBalance - b.currentBalance);
+      case 'nextDueDate':
+        return sign * a.nextDueDate.localeCompare(b.nextDueDate);
+      case 'interestRatePercent': {
+        const av = a.interestRatePercent ?? null;
+        const bv = b.interestRatePercent ?? null;
+        if (av === null && bv === null) return 0;
+        if (av === null) return 1;
+        if (bv === null) return -1;
+        return sign * (av - bv);
+      }
+      case 'monthlyInterest': {
+        const av = monthlyInterestOf(a, today);
+        const bv = monthlyInterestOf(b, today);
+        if (av === null && bv === null) return 0;
+        if (av === null) return 1;
+        if (bv === null) return -1;
+        return sign * (av - bv);
+      }
+      case 'notes': {
+        const av = a.notes || '';
+        const bv = b.notes || '';
+        if (!av && !bv) return 0;
+        if (!av) return 1;
+        if (!bv) return -1;
+        return sign * av.localeCompare(bv);
+      }
+      default:
+        return 0;
+    }
+  });
+}
+
 export default function LoansPage() {
   const { hasPermission, isLoading } = useCurrentUserPermissions();
 
@@ -120,6 +169,13 @@ function LoansContent({ canCreate, canEdit, canDelete }: { canCreate: boolean; c
   const [selectedLoan, setSelectedLoan] = useState<LoanData | null>(null);
   const [newLoanOpen, setNewLoanOpen] = useState(false);
   const [dueSoonCollapsed, setDueSoonCollapsed] = useState(false);
+  const [sort, setSort] = useState<SortState>({ column: 'nextDueDate', dir: 'asc' });
+
+  const handleSort = (column: SortColumn) => {
+    setSort((prev) => prev.column === column
+      ? { column, dir: prev.dir === 'asc' ? 'desc' : 'asc' }
+      : { column, dir: 'asc' });
+  };
   const [profileKey, setProfileKey] = useState<string | null>(null);
 
   const allLoans = (loans as LoanData[] | undefined) || [];
@@ -282,11 +338,11 @@ function LoansContent({ canCreate, canEdit, canDelete }: { canCreate: boolean; c
         </Card>
       ) : (
         <>
-          <LoanTable loans={activeLoans} onRowClick={setSelectedLoan} />
+          <LoanTable loans={activeLoans} onRowClick={setSelectedLoan} sort={sort} onSort={handleSort} />
           {closedLoans.length > 0 && (
             <div className="space-y-2">
               <h2 className="text-sm font-medium text-muted-foreground">Đã tất toán ({closedLoans.length})</h2>
-              <LoanTable loans={closedLoans} onRowClick={setSelectedLoan} muted />
+              <LoanTable loans={closedLoans} onRowClick={setSelectedLoan} sort={sort} onSort={handleSort} muted />
             </div>
           )}
         </>
@@ -318,10 +374,49 @@ function LoansContent({ canCreate, canEdit, canDelete }: { canCreate: boolean; c
   );
 }
 
-function LoanTable({ loans, onRowClick, muted }: { loans: LoanData[]; onRowClick: (l: LoanData) => void; muted?: boolean }) {
+function SortableHead({
+  column, sort, onSort, children, className,
+}: {
+  column: SortColumn;
+  sort: SortState;
+  onSort: (column: SortColumn) => void;
+  children: React.ReactNode;
+  className?: string;
+}) {
+  const active = sort.column === column;
+  return (
+    <TableHead className={cn('font-semibold', className)}>
+      <button
+        type="button"
+        onClick={() => onSort(column)}
+        className={cn(
+          'inline-flex items-center gap-1 hover:text-foreground',
+          className?.includes('text-right') && 'flex-row-reverse'
+        )}
+      >
+        {children}
+        {active ? (
+          sort.dir === 'asc' ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />
+        ) : (
+          <ChevronsUpDown className="w-3.5 h-3.5 text-muted-foreground/50" />
+        )}
+      </button>
+    </TableHead>
+  );
+}
+
+function LoanTable({
+  loans, onRowClick, sort, onSort, muted,
+}: {
+  loans: LoanData[];
+  onRowClick: (l: LoanData) => void;
+  sort: SortState;
+  onSort: (column: SortColumn) => void;
+  muted?: boolean;
+}) {
   const today = getTodayISO();
-  const monthlyInterest = (l: LoanData) =>
-    l.interestRatePercent ? estimateInterest(l.currentBalance, l.interestRatePercent, today).amount : null;
+  const monthlyInterest = (l: LoanData) => monthlyInterestOf(l, today);
+  const sortedLoans = useMemo(() => sortLoans(loans, sort, today), [loans, sort, today]);
 
   return (
     <>
@@ -329,16 +424,16 @@ function LoanTable({ loans, onRowClick, muted }: { loans: LoanData[]; onRowClick
         <Table>
           <TableHeader>
             <TableRow className="bg-primary/10">
-              <TableHead className="font-semibold">Mã hợp đồng</TableHead>
-              <TableHead className="font-semibold text-right">Dư nợ</TableHead>
-              <TableHead className="font-semibold text-right">Lãi suất</TableHead>
-              <TableHead className="font-semibold text-right">Lãi ước tính/tháng</TableHead>
-              <TableHead className="font-semibold">Ngày đến hạn</TableHead>
-              <TableHead className="font-semibold">Ghi chú</TableHead>
+              <SortableHead column="contractCode" sort={sort} onSort={onSort}>Mã hợp đồng</SortableHead>
+              <SortableHead column="currentBalance" sort={sort} onSort={onSort} className="text-right">Dư nợ</SortableHead>
+              <SortableHead column="interestRatePercent" sort={sort} onSort={onSort} className="text-right">Lãi suất</SortableHead>
+              <SortableHead column="monthlyInterest" sort={sort} onSort={onSort} className="text-right">Lãi ước tính/tháng</SortableHead>
+              <SortableHead column="nextDueDate" sort={sort} onSort={onSort}>Ngày đến hạn</SortableHead>
+              <SortableHead column="notes" sort={sort} onSort={onSort}>Ghi chú</SortableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {loans.map((l) => (
+            {sortedLoans.map((l) => (
               <TableRow
                 key={l.id}
                 className={cn('cursor-pointer hover:bg-accent/50', muted && 'opacity-60')}
@@ -364,7 +459,7 @@ function LoanTable({ loans, onRowClick, muted }: { loans: LoanData[]; onRowClick
       </div>
 
       <div className="md:hidden space-y-2">
-        {loans.map((l) => (
+        {sortedLoans.map((l) => (
           <Card
             key={l.id}
             className={cn('cursor-pointer hover:bg-accent/50 transition-colors', muted && 'opacity-60')}
