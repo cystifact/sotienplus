@@ -319,6 +319,10 @@ function LoansContent({ canCreate, canEdit, canDelete }: { canCreate: boolean; c
 }
 
 function LoanTable({ loans, onRowClick, muted }: { loans: LoanData[]; onRowClick: (l: LoanData) => void; muted?: boolean }) {
+  const today = getTodayISO();
+  const monthlyInterest = (l: LoanData) =>
+    l.interestRatePercent ? estimateInterest(l.currentBalance, l.interestRatePercent, today).amount : null;
+
   return (
     <>
       <div className="hidden md:block">
@@ -327,6 +331,8 @@ function LoanTable({ loans, onRowClick, muted }: { loans: LoanData[]; onRowClick
             <TableRow className="bg-primary/10">
               <TableHead className="font-semibold">Mã hợp đồng</TableHead>
               <TableHead className="font-semibold text-right">Dư nợ</TableHead>
+              <TableHead className="font-semibold text-right">Lãi suất</TableHead>
+              <TableHead className="font-semibold text-right">Lãi ước tính/tháng</TableHead>
               <TableHead className="font-semibold">Ngày đến hạn</TableHead>
               <TableHead className="font-semibold">Ghi chú</TableHead>
             </TableRow>
@@ -340,6 +346,10 @@ function LoanTable({ loans, onRowClick, muted }: { loans: LoanData[]; onRowClick
               >
                 <TableCell className="font-mono text-sm">{l.contractCode}</TableCell>
                 <TableCell className="text-right font-medium">{formatCurrency(l.currentBalance)}</TableCell>
+                <TableCell className="text-right text-sm">{l.interestRatePercent ? `${l.interestRatePercent}%` : '-'}</TableCell>
+                <TableCell className="text-right text-sm">
+                  {monthlyInterest(l) !== null ? formatCurrency(monthlyInterest(l)!) : '-'}
+                </TableCell>
                 <TableCell>
                   <div className="flex items-center gap-2">
                     {formatDate(l.nextDueDate)}
@@ -369,6 +379,11 @@ function LoanTable({ loans, onRowClick, muted }: { loans: LoanData[]; onRowClick
                 <p className="font-bold text-primary">{formatCurrency(l.currentBalance)}</p>
                 <p className="text-xs text-muted-foreground">{formatDate(l.nextDueDate)}</p>
               </div>
+              {l.interestRatePercent ? (
+                <p className="text-xs text-muted-foreground">
+                  Lãi {l.interestRatePercent}%/năm · ước tính {formatCurrency(monthlyInterest(l)!)}/tháng
+                </p>
+              ) : null}
               {l.notes && <p className="text-xs text-muted-foreground truncate">{l.notes}</p>}
             </CardContent>
           </Card>
