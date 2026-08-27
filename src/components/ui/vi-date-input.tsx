@@ -13,63 +13,31 @@ interface ViDateInputProps {
   id?: string;
 }
 
-function formatViDate(isoDate: string): string {
-  if (!isoDate) return '';
-  const [y, m, d] = isoDate.split('-');
-  if (!y || !m || !d) return '';
-  return `${d}/${m}/${y}`;
-}
-
 export const ViDateInput = React.forwardRef<HTMLInputElement, ViDateInputProps>(
   ({ value, onChange, disabled, required, className, id }, ref) => {
-    const hiddenRef = React.useRef<HTMLInputElement>(null);
-
-    const handleClick = () => {
-      if (!disabled && hiddenRef.current) {
-        try {
-          hiddenRef.current.showPicker();
-        } catch {
-          hiddenRef.current.focus();
-          hiddenRef.current.click();
-        }
-      }
-    };
-
     return (
       <div
         className={cn(
-          'relative flex h-10 w-full cursor-pointer items-center rounded-md border border-input bg-background px-3 py-2 text-base md:text-sm ring-offset-background',
-          'focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2',
+          'flex h-10 w-full items-center rounded-md border border-input bg-background px-3 py-2 text-base md:text-sm ring-offset-background',
+          'focus-within:outline-none focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2',
           disabled && 'cursor-not-allowed opacity-50',
           className
         )}
-        onClick={handleClick}
       >
-        <CalendarDays className="h-4 w-4 mr-2 text-muted-foreground shrink-0" />
-        <span className={cn('flex-1 select-none', !value && 'text-muted-foreground')}>
-          {value ? formatViDate(value) : 'Chọn ngày'}
-        </span>
+        <CalendarDays className="h-4 w-4 mr-2 text-muted-foreground shrink-0 pointer-events-none" />
+        {/* A real, fully native <input type="date"> — no invisible-overlay proxy — so the
+            browser's own keyboard/segment handling and calendar picker just work. `lang="vi"`
+            hints Chromium to render/parse it dd/mm/yyyy even if the OS locale isn't Vietnamese. */}
         <input
-          ref={(el) => {
-            (hiddenRef as React.MutableRefObject<HTMLInputElement | null>).current = el;
-            if (typeof ref === 'function') ref(el);
-            else if (ref) ref.current = el;
-          }}
+          ref={ref}
           id={id}
           type="date"
+          lang="vi"
           value={value}
           onChange={(e) => onChange(e.target.value)}
           disabled={disabled}
           required={required}
-          tabIndex={-1}
-          style={{
-            position: 'absolute',
-            inset: 0,
-            opacity: 0,
-            pointerEvents: 'none',
-            width: '100%',
-            height: '100%',
-          }}
+          className="flex-1 min-w-0 bg-transparent outline-none disabled:cursor-not-allowed"
         />
       </div>
     );

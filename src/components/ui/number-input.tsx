@@ -79,15 +79,18 @@ const NumberInput = React.forwardRef<HTMLInputElement, NumberInputProps>(
       const allowedPattern = allowDecimals ? /[^0-9,.]/g : /[^0-9,]/g
       cleanValue = cleanValue.replace(allowedPattern, '')
 
-      // Remove extra commas (they are just formatting)
-      cleanValue = cleanValue.replace(/,/g, '')
-
-      // Handle decimal point
       if (allowDecimals) {
+        // Values here are always small (a percentage rate), so ',' can never legitimately be
+        // a thousands separator — treat it as the Vietnamese-locale decimal comma some mobile
+        // keyboards send instead of '.'.
+        cleanValue = cleanValue.replace(/,/g, '.')
         const parts = cleanValue.split('.')
         if (parts.length > 2) {
           cleanValue = parts[0] + '.' + parts.slice(1).join('')
         }
+      } else {
+        // Remove extra commas (they are just thousands-separator formatting)
+        cleanValue = cleanValue.replace(/,/g, '')
       }
 
       // Format with thousand separators
@@ -143,7 +146,7 @@ const NumberInput = React.forwardRef<HTMLInputElement, NumberInputProps>(
         e.key === 'ArrowDown' ||
         e.key === 'Home' ||
         e.key === 'End' ||
-        (allowDecimals && e.key === '.') ||
+        (allowDecimals && (e.key === '.' || e.key === ',')) ||
         // Allow Ctrl+A, Ctrl+C, Ctrl+V, Ctrl+X
         (e.ctrlKey && ['a', 'c', 'v', 'x'].includes(e.key.toLowerCase()))
       ) {
