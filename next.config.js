@@ -87,6 +87,12 @@ const nextConfig = {
   output: 'standalone',
   async headers() {
     return [
+      // Service worker quyết định người dùng thấy bản nào — để CDN giữ nó (mặc định) nghĩa là bản
+      // vá có thể mất cả tiếng mới tới được máy đã cài PWA.
+      {
+        source: '/sw.js',
+        headers: [{ key: 'Cache-Control', value: 'no-cache, no-store, must-revalidate' }],
+      },
       {
         source: '/(.*)',
         headers: [
