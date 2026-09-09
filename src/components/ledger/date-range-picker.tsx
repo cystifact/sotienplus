@@ -82,6 +82,17 @@ interface DateRangePickerProps {
 
 export function DateRangePicker({ value, onChange, className, disabled }: DateRangePickerProps) {
   const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState(value);
+
+  const handleOpenChange = (next: boolean) => {
+    if (next) setDraft(value);
+    setOpen(next);
+  };
+
+  const handleApply = () => {
+    onChange(draft);
+    setOpen(false);
+  };
 
   const activePreset = useMemo(() => {
     return presets.find(p => {
@@ -109,7 +120,7 @@ export function DateRangePicker({ value, onChange, className, disabled }: DateRa
   }, [value, activePreset]);
 
   return (
-    <Popover open={disabled ? false : open} onOpenChange={disabled ? undefined : setOpen}>
+    <Popover open={disabled ? false : open} onOpenChange={disabled ? undefined : handleOpenChange}>
       <PopoverTrigger asChild>
         <Button
           variant="outline"
@@ -155,16 +166,16 @@ export function DateRangePicker({ value, onChange, className, disabled }: DateRa
               <div className="space-y-1">
                 <Label className="text-xs">Từ ngày</Label>
                 <ViDateInput
-                  value={value.from}
-                  onChange={(v) => onChange({ ...value, from: v })}
+                  value={draft.from}
+                  onChange={(v) => setDraft({ ...draft, from: v })}
                   className="h-8 text-xs px-2"
                 />
               </div>
               <div className="space-y-1">
                 <Label className="text-xs">Đến ngày</Label>
                 <ViDateInput
-                  value={value.to}
-                  onChange={(v) => onChange({ ...value, to: v })}
+                  value={draft.to}
+                  onChange={(v) => setDraft({ ...draft, to: v })}
                   className="h-8 text-xs px-2"
                 />
               </div>
@@ -172,7 +183,7 @@ export function DateRangePicker({ value, onChange, className, disabled }: DateRa
             <Button
               size="sm"
               className="w-full"
-              onClick={() => setOpen(false)}
+              onClick={handleApply}
             >
               Áp dụng
             </Button>

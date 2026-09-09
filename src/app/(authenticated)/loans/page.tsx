@@ -83,6 +83,7 @@ function DueBadge({ dateStr }: { dateStr: string }) {
 }
 
 const LOANS_PROFILE_STORAGE_KEY = 'sotienplus-loans-profile';
+const CLOSED_PAGE_SIZE = 10;
 
 /** Groups loans into "who owes whom" portfolios — a personal loan under one bank is a
  * completely different book from a company loan under another bank. */
@@ -99,14 +100,19 @@ function monthlyInterestOf(l: LoanData, today: string): number | null {
 
 /** Missing values (no rate, no note) always sort to the bottom, regardless of direction —
  * only the non-missing values actually swap order between asc/desc. */
-function sortLoans(loans: LoanData[], sort: SortState, today: string): LoanData[] {
+function sortLoans(
+  loans: LoanData[],
+  sort: SortState,
+  today: string,
+  amountOf: (l: LoanData) => number = (l) => l.currentBalance
+): LoanData[] {
   const sign = sort.dir === 'asc' ? 1 : -1;
   return [...loans].sort((a, b) => {
     switch (sort.column) {
       case 'contractCode':
         return sign * a.contractCode.localeCompare(b.contractCode);
       case 'currentBalance':
-        return sign * (a.currentBalance - b.currentBalance);
+        return sign * (amountOf(a) - amountOf(b));
       case 'nextDueDate':
         return sign * a.nextDueDate.localeCompare(b.nextDueDate);
       case 'interestRatePercent': {
@@ -258,6 +264,33 @@ function LoansContent({ canCreate, canEdit, canDelete }: { canCreate: boolean; c
     [loansWithRate, today]
   );
   const missingRateCount = activeLoans.length - loansWithRate.length;
+
+  const [closedExpanded, setClosedExpanded] = useState(false);
+  const [closedPage, setClosedPage] = useState(0);
+  useEffect(() => { setClosedPage(0); }, [profileKey]);
+
+  const closedLoanIds = useMemo(() => closedLoans.map((l) => l.id), [closedLoans]);
+  const { data: totalRepaidMap } = trpc.loans.getTotalRepaid.useQuery(
+    { loanIds: closedLoanIds },
+    { enabled: closedExpanded && closedLoanIds.length > 0 }
+  );
+  // A settled loan's "Dư nợ" is meaningless (it's whatever balance happened to be left when
+  // closed) — show the total ever disbursed instead: currentBalance + everything repaid.
+  const closedAmountOf = useMemo(() => {
+    const map = totalRepaidMap || {};
+    return (l: LoanData) => l.currentBalance + (map[l.id] || 0);
+  }, [totalRepaidMap]);
+
+  const closedSorted = useMemo(
+    () => sortLoans(closedLoans, sort, today, closedAmountOf),
+    [closedLoans, sort, today, closedAmountOf]
+  );
+  const closedTotalPages = Math.max(1, Math.ceil(closedSorted.length / CLOSED_PAGE_SIZE));
+  const closedPageClamped = Math.min(closedPage, closedTotalPages - 1);
+  const closedPageItems = useMemo(
+    () => closedSorted.slice(closedPageClamped * CLOSED_PAGE_SIZE, closedPageClamped * CLOSED_PAGE_SIZE + CLOSED_PAGE_SIZE),
+    [closedSorted, closedPageClamped]
+  );
 
   return (
     <div className="space-y-6">
@@ -428,8 +461,54 @@ function LoansContent({ canCreate, canEdit, canDelete }: { canCreate: boolean; c
           <LoanTable loans={activeLoans} onRowClick={setSelectedLoan} sort={sort} onSort={handleSort} />
           {closedLoans.length > 0 && (
             <div className="space-y-2">
-              <h2 className="text-sm font-medium text-muted-foreground">Đã tất toán ({closedLoans.length})</h2>
-              <LoanTable loans={closedLoans} onRowClick={setSelectedLoan} sort={sort} onSort={handleSort} muted />
+              <button
+                type="button"
+                onClick={() => setClosedExpanded((v) => !v)}
+                className="flex items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground"
+              >
+                {closedExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                Đã tất toán ({closedLoans.length})
+              </button>
+              {closedExpanded && (
+                <>
+                  <LoanTable
+                    loans={closedPageItems}
+                    onRowClick={setSelectedLoan}
+                    sort={sort}
+                    onSort={handleSort}
+                    muted
+                    closed
+                    amountOf={closedAmountOf}
+                  />
+                  {closedTotalPages > 1 && (
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <p className="text-xs text-muted-foreground">
+                        Trang {closedPageClamped + 1}/{closedTotalPages}
+                      </p>
+                      <div className="flex gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={closedPageClamped === 0}
+                          onClick={() => setClosedPage((p) => Math.max(0, p - 1))}
+                        >
+                          Trước
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={closedPageClamped >= closedTotalPages - 1}
+                          onClick={() => setClosedPage((p) => p + 1)}
+                        >
+                          Sau
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
             </div>
           )}
         </>
@@ -493,17 +572,22 @@ function SortableHead({
 }
 
 function LoanTable({
-  loans, onRowClick, sort, onSort, muted,
+  loans, onRowClick, sort, onSort, muted, closed, amountOf,
 }: {
   loans: LoanData[];
   onRowClick: (l: LoanData) => void;
   sort: SortState;
   onSort: (column: SortColumn) => void;
   muted?: boolean;
+  /** Closed loans show the total ever disbursed instead of the "Dư nợ" (outstanding balance)
+   * column, since a settled loan's balance is just whatever was left when it was closed. */
+  closed?: boolean;
+  amountOf?: (l: LoanData) => number;
 }) {
   const today = getTodayISO();
+  const getAmount = amountOf ?? ((l: LoanData) => l.currentBalance);
   const monthlyInterest = (l: LoanData) => monthlyInterestOf(l, today);
-  const sortedLoans = useMemo(() => sortLoans(loans, sort, today), [loans, sort, today]);
+  const sortedLoans = useMemo(() => sortLoans(loans, sort, today, getAmount), [loans, sort, today, getAmount]);
 
   return (
     <>
@@ -512,7 +596,7 @@ function LoanTable({
           <TableHeader>
             <TableRow className="bg-primary/10">
               <SortableHead column="contractCode" sort={sort} onSort={onSort}>Mã hợp đồng</SortableHead>
-              <SortableHead column="currentBalance" sort={sort} onSort={onSort} className="text-right">Dư nợ</SortableHead>
+              <SortableHead column="currentBalance" sort={sort} onSort={onSort} className="text-right">{closed ? 'Tổng tiền vay' : 'Dư nợ'}</SortableHead>
               <SortableHead column="interestRatePercent" sort={sort} onSort={onSort} className="text-right">Lãi suất</SortableHead>
               <SortableHead column="monthlyInterest" sort={sort} onSort={onSort} className="text-right">Lãi ước tính/tháng</SortableHead>
               <SortableHead column="nextDueDate" sort={sort} onSort={onSort}>Ngày đến hạn</SortableHead>
@@ -527,7 +611,7 @@ function LoanTable({
                 onClick={() => onRowClick(l)}
               >
                 <TableCell className="font-mono text-sm">{l.contractCode}</TableCell>
-                <TableCell className="text-right font-medium">{formatCurrency(l.currentBalance)}</TableCell>
+                <TableCell className="text-right font-medium">{formatCurrency(getAmount(l))}</TableCell>
                 <TableCell className="text-right text-sm">{l.interestRatePercent ? `${l.interestRatePercent}%` : '-'}</TableCell>
                 <TableCell className="text-right text-sm">
                   {monthlyInterest(l) !== null ? formatCurrency(monthlyInterest(l)!) : '-'}
@@ -558,7 +642,7 @@ function LoanTable({
                 {l.isActive && <DueBadge dateStr={l.nextDueDate} />}
               </div>
               <div className="flex items-center justify-between gap-2">
-                <p className="font-bold text-primary">{formatCurrency(l.currentBalance)}</p>
+                <p className="font-bold text-primary">{formatCurrency(getAmount(l))}</p>
                 <p className="text-xs text-muted-foreground">{formatDate(l.nextDueDate)}</p>
               </div>
               {l.interestRatePercent ? (
@@ -761,7 +845,6 @@ function LoanDetailDialog({
               <NumberInput
                 value={balanceOverride !== undefined ? balanceOverride : liveBalance}
                 onChange={setBalanceOverride}
-                suffix="đ"
                 disabled={!canEdit}
               />
             </div>
@@ -882,7 +965,6 @@ function LoanDetailDialog({
                 <NumberInput
                   value={txForm.amount}
                   onChange={(v) => setTxForm({ ...txForm, amount: v })}
-                  suffix="đ"
                 />
               </div>
               {txForm.type === 'disbursement' && (
@@ -1042,7 +1124,6 @@ function NewLoanDialog({
             <NumberInput
               value={form.currentBalance}
               onChange={(v) => setForm({ ...form, currentBalance: v })}
-              suffix="đ"
             />
           </div>
           <div className="grid grid-cols-2 gap-3">

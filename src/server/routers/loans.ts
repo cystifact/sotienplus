@@ -174,6 +174,28 @@ export const loansRouter = router({
       return { id: newId };
     }),
 
+  // Total ever disbursed = currentBalance + everything already repaid — this is what a
+  // settled loan's "Dư nợ" figure should show instead of whatever balance happened to be
+  // left when it was closed (which may just be one partial installment, not the full amount).
+  getTotalRepaid: protectedProcedure
+    .use(requirePermission('loans', 'view'))
+    .input(z.object({ loanIds: z.array(z.string()).min(1).max(500) }))
+    .query(async ({ input }) => {
+      const db = getAdminDb();
+      const totals: Record<string, number> = {};
+      const chunkSize = 30; // Firestore 'in' query limit
+      for (let i = 0; i < input.loanIds.length; i += chunkSize) {
+        const chunk = input.loanIds.slice(i, i + chunkSize);
+        const snapshot = await db.collection('loan_transactions').where('loanId', 'in', chunk).get();
+        for (const doc of snapshot.docs) {
+          const data = doc.data();
+          if (data.type !== 'repayment' || data.isActive === false) continue;
+          totals[data.loanId] = (totals[data.loanId] || 0) + (data.amount || 0);
+        }
+      }
+      return totals;
+    }),
+
   listTransactions: protectedProcedure
     .use(requirePermission('loans', 'view'))
     .input(z.object({ loanId: z.string() }))

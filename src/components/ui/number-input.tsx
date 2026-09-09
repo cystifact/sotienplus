@@ -9,8 +9,6 @@ export interface NumberInputProps
   value?: number
   onChange?: (value: number) => void
   allowDecimals?: boolean
-  prefix?: string
-  suffix?: string
   min?: number
   max?: number
 }
@@ -21,8 +19,6 @@ const NumberInput = React.forwardRef<HTMLInputElement, NumberInputProps>(
     value,
     onChange,
     allowDecimals = false,
-    prefix = '',
-    suffix = '',
     min,
     max,
     ...props
@@ -34,23 +30,14 @@ const NumberInput = React.forwardRef<HTMLInputElement, NumberInputProps>(
       const parts = num.toString().split('.')
       parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',')
 
-      let result = parts.join('.')
-      if (prefix) result = prefix + result
-      if (suffix) result = result + suffix
-
-      return result
+      return parts.join('.')
     }
 
     // Parse number from formatted string
     const parseNumber = (str: string): number => {
       if (!str) return 0
 
-      // Remove prefix, suffix and thousand separators
-      let cleanStr = str
-      if (prefix) cleanStr = cleanStr.replace(prefix, '')
-      if (suffix) cleanStr = cleanStr.replace(suffix, '')
-      cleanStr = cleanStr.replace(/,/g, '')
-
+      const cleanStr = str.replace(/,/g, '')
       const num = parseFloat(cleanStr)
       return isNaN(num) ? 0 : num
     }
@@ -70,14 +57,9 @@ const NumberInput = React.forwardRef<HTMLInputElement, NumberInputProps>(
     const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
       const inputValue = e.target.value
 
-      // Remove prefix and suffix for processing
-      let cleanValue = inputValue
-      if (prefix) cleanValue = cleanValue.replace(prefix, '')
-      if (suffix) cleanValue = cleanValue.replace(suffix, '')
-
       // Allow only numbers, comma, and decimal point
       const allowedPattern = allowDecimals ? /[^0-9,.]/g : /[^0-9,]/g
-      cleanValue = cleanValue.replace(allowedPattern, '')
+      let cleanValue = inputValue.replace(allowedPattern, '')
 
       if (allowDecimals) {
         // Values here are always small (a percentage rate), so ',' can never legitimately be
@@ -100,10 +82,6 @@ const NumberInput = React.forwardRef<HTMLInputElement, NumberInputProps>(
         parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',')
         formatted = parts.join('.')
       }
-
-      // Add prefix/suffix
-      if (prefix && formatted) formatted = prefix + formatted
-      if (suffix && formatted) formatted = formatted + suffix
 
       setDisplayValue(formatted)
 
