@@ -8,7 +8,7 @@ export default defineConfig({
   reporter: [['html', { open: 'never', outputFolder: 'e2e/playwright-report' }]],
   outputDir: 'e2e/test-results',
   use: {
-    baseURL: 'http://localhost:3009',
+    baseURL: 'http://localhost:3007',
     headless: false,
     screenshot: 'only-on-failure',
     trace: 'on-first-retry',
@@ -16,7 +16,7 @@ export default defineConfig({
   },
   webServer: {
     command: 'npm run dev',
-    url: 'http://localhost:3009',
+    url: 'http://localhost:3007',
     reuseExistingServer: true,
     timeout: 120000,
   },
