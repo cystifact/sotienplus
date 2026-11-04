@@ -6,6 +6,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { trpc } from '@/lib/trpc';
 import { auth } from '@/lib/firebase';
 import { useAuthStore } from '@/lib/auth-store';
+import { shouldClearCacheOnUserChange } from '@/lib/query-cache-utils';
 import type { User } from 'firebase/auth';
 
 export default function TRPCProvider({
@@ -61,8 +62,8 @@ export default function TRPCProvider({
     const prevUid = prevUidRef.current;
     const currentUid = user?.uid;
 
-    if (prevUid !== currentUid) {
-      // User changed (logout, login, or switch): clear entire cache
+    if (shouldClearCacheOnUserChange(prevUid, currentUid)) {
+      // Logout or switch to another user: clear entire cache
       queryClient.clear();
     }
 
