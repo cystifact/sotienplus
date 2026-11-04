@@ -4,6 +4,7 @@ import { getAdminDb } from '@/lib/firebase-admin';
 import { TRPCError } from '@trpc/server';
 import { FieldValue } from 'firebase-admin/firestore';
 import { hasPermission } from '../lib/permission-utils';
+import { isXuatBanFamily } from '@/lib/duplicate-records';
 import { enforcePeriodLock } from '../lib/period-lock';
 import { verifyCashflow, fetchCashflowEntries } from '../services/kiotviet.service';
 
@@ -27,12 +28,6 @@ function shouldAutoCheckActualReceived(collectorName: string, customerName: stri
 /** Check if customer is exactly "Xuất bán" (not "Xuất bán 1", etc.) */
 function isXuatBanExact(customerName: string): boolean {
   return customerName.trim() === 'Xuất bán';
-}
-
-/** Check if customer is "Xuất bán" or "Xuất bán 1" — skip duplicate checks for these */
-function isXuatBanFamily(customerName: string): boolean {
-  const name = customerName.trim();
-  return name === 'Xuất bán' || name === 'Xuất bán 1';
 }
 
 /**

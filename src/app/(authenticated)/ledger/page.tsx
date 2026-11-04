@@ -49,6 +49,7 @@ import {
   Trash2,
   Lock,
   Search,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { RecordForm } from '@/components/cash-ledger/record-form';
@@ -63,6 +64,7 @@ import {
   formatDate,
   fuzzyMatch,
 } from '@/lib/utils';
+import { findNearDuplicates } from '@/lib/duplicate-records';
 import { FilterSidebar } from '@/components/ledger/filter-sidebar';
 import { MobileFilterSheet } from '@/components/ledger/mobile-filter-sheet';
 import type { DateRange } from '@/components/ledger/date-range-picker';
@@ -131,6 +133,12 @@ export default function LedgerPage() {
     setLoadingTooLong(false);
   }, [isLoading]);
 
+  // Phiếu có thể trùng: cùng ngày, cùng khách, chênh số tiền ≤ 2000 (bỏ "Xuất bán"). Map: id → số tiền phiếu xung đột
+  const nearDuplicateMap = useMemo(() => findNearDuplicates((records as any[]) ?? []), [records]);
+  // Bấm badge "có thể trùng" để chỉ hiện các phiếu này; tự tắt khi không còn phiếu nào trùng (đã sửa/xóa hết)
+  const [duplicateOnly, setDuplicateOnly] = useState(false);
+  const duplicateFilterActive = duplicateOnly && nearDuplicateMap.size > 0;
+
   // Client-side filter by collector + customer name + notes
   const filteredRecords = useMemo(() => {
     if (!records) return [];
@@ -175,6 +183,17 @@ export default function LedgerPage() {
       });
     }
 
+    if (duplicateFilterActive) {
+      // Xếp cạnh nhau theo ngày → khách → số tiền để so các phiếu trùng với nhau
+      return result
+        .filter((r: any) => nearDuplicateMap.has(r.id))
+        .sort((a: any, b: any) =>
+          b.date.localeCompare(a.date) ||
+          (a.customerName ?? '').toLowerCase().localeCompare((b.customerName ?? '').toLowerCase()) ||
+          a.amount - b.amount
+        );
+    }
+
     // Sort records needing KiotViet correction to the top
     result.sort((a: any, b: any) => {
       const aNeedsCorrection = a.rpaNeedsKiotVietCorrection && !a.rpaKiotVietCorrected ? 1 : 0;
@@ -183,37 +202,7 @@ export default function LedgerPage() {
     });
 
     return result;
-  }, [records, collectorSearch, customerSearch, notesSearch, paymentFilter, actualReceivedFilter]);
-
-  // Tìm các record có thể trùng: cùng ngày, cùng khách hàng, chênh số tiền ≤ 2000
-  // Map: record ID → danh sách số tiền của các record conflict
-  const nearDuplicateMap = useMemo(() => {
-    const map = new Map<string, number[]>();
-    if (!records || (records as any[]).length === 0) return map;
-
-    const groups = new Map<string, any[]>();
-    for (const record of records as any[]) {
-      const key = `${record.date}|${(record.customerName ?? '').toLowerCase().trim()}`;
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key)!.push(record);
-    }
-
-    for (const group of groups.values()) {
-      if (group.length < 2) continue;
-      for (let i = 0; i < group.length; i++) {
-        for (let j = i + 1; j < group.length; j++) {
-          if (Math.abs(group[i].amount - group[j].amount) <= 2000) {
-            if (!map.has(group[i].id)) map.set(group[i].id, []);
-            map.get(group[i].id)!.push(group[j].amount);
-            if (!map.has(group[j].id)) map.set(group[j].id, []);
-            map.get(group[j].id)!.push(group[i].amount);
-          }
-        }
-      }
-    }
-
-    return map;
-  }, [records]);
+  }, [records, collectorSearch, customerSearch, notesSearch, paymentFilter, actualReceivedFilter, duplicateFilterActive, nearDuplicateMap]);
 
   const activeFilterCount = useMemo(() => {
     let count = 0;
@@ -222,8 +211,9 @@ export default function LedgerPage() {
     if (notesSearch.trim()) count++;
     if (paymentFilter !== 'all') count++;
     if (actualReceivedFilter !== 'all') count++;
+    if (duplicateFilterActive) count++;
     return count;
-  }, [collectorSearch, customerSearch, notesSearch, paymentFilter, actualReceivedFilter]);
+  }, [collectorSearch, customerSearch, notesSearch, paymentFilter, actualReceivedFilter, duplicateFilterActive]);
 
   const utils = trpc.useUtils();
 
@@ -773,13 +763,25 @@ export default function LedgerPage() {
                     </>
                   )}
                   {nearDuplicateMap.size > 0 && (
-                    <Badge
-                      variant="outline"
-                      className="text-xs border-amber-400 text-amber-600 bg-amber-50 dark:bg-amber-950/30"
+                    <button
+                      type="button"
+                      onClick={() => setDuplicateOnly((v) => !v)}
+                      aria-pressed={duplicateFilterActive}
+                      title={duplicateFilterActive ? 'Bấm để hiện lại tất cả giao dịch' : 'Bấm để chỉ xem các giao dịch có thể trùng'}
+                      className="rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
                     >
-                      <AlertTriangle className="h-3 w-3 mr-1" />
-                      {nearDuplicateMap.size} giao dịch có thể trùng
-                    </Badge>
+                      <Badge
+                        variant="outline"
+                        className={cn(
+                          'text-xs cursor-pointer border-amber-400 text-amber-600 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/30',
+                          duplicateFilterActive && 'bg-amber-500 text-white border-amber-500 hover:bg-amber-600'
+                        )}
+                      >
+                        <AlertTriangle className="h-3 w-3 mr-1" />
+                        {nearDuplicateMap.size} giao dịch có thể trùng
+                        {duplicateFilterActive && <X className="h-3 w-3 ml-1" />}
+                      </Badge>
+                    </button>
                   )}
                   {canCheck && (
                     <>
@@ -934,7 +936,7 @@ export default function LedgerPage() {
                         <TableCell>
                           <div className="flex items-center gap-1">
                             {nearDuplicateMap.has(record.id) && (
-                              <span title="Có thể trùng">
+                              <span title={`Có thể trùng với phiếu: ${nearDuplicateMap.get(record.id)!.map((a) => formatNumber(a)).join(', ')}`}>
                                 <AlertTriangle className="h-3 w-3 text-amber-500 flex-shrink-0" />
                               </span>
                             )}
@@ -1005,7 +1007,7 @@ export default function LedgerPage() {
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-2 mb-1">
                             {nearDuplicateMap.has(record.id) && (
-                              <span title="Có thể trùng">
+                              <span title={`Có thể trùng với phiếu: ${nearDuplicateMap.get(record.id)!.map((a) => formatNumber(a)).join(', ')}`}>
                                 <AlertTriangle className="h-3 w-3 text-amber-500 flex-shrink-0" />
                               </span>
                             )}
