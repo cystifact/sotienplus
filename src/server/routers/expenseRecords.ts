@@ -360,6 +360,7 @@ export const expenseRecordsRouter = router({
     .input(
       z.object({
         id: z.string(),
+        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
         expenseTypeId: z.string().max(100).optional(),
         expenseTypeName: z.string().min(1).max(200).optional(),
         amount: z.number().int().positive().optional(),
@@ -378,7 +379,13 @@ export const expenseRecordsRouter = router({
 
       const existing = doc.data();
 
-      await enforcePeriodLock(existing?.date as string, ctx.userData!.role === 'admin');
+      const isAdmin = ctx.userData!.role === 'admin';
+      await enforcePeriodLock(existing?.date as string, isAdmin);
+      // Moving a record into a locked period is just as forbidden as editing one already there.
+      const dateChanged = updateData.date !== undefined && updateData.date !== existing?.date;
+      if (dateChanged) {
+        await enforcePeriodLock(updateData.date as string, isAdmin);
+      }
 
       const firestoreUpdate: Record<string, any> = {
         updatedAt: FieldValue.serverTimestamp(),
@@ -387,6 +394,13 @@ export const expenseRecordsRouter = router({
 
       // Detect changes for RPA correction flag
       let needsCorrection = false;
+      if (dateChanged) {
+        firestoreUpdate.date = updateData.date;
+        if (!existing?.rpaOriginalDate) {
+          firestoreUpdate.rpaOriginalDate = existing?.date;
+        }
+        needsCorrection = true;
+      }
       if (updateData.expenseTypeName !== undefined && updateData.expenseTypeName !== existing?.expenseTypeName) {
         firestoreUpdate.expenseTypeName = updateData.expenseTypeName;
         if (!existing?.rpaOriginalExpenseTypeName) {
@@ -408,6 +422,7 @@ export const expenseRecordsRouter = router({
       // Set correction flag if changes detected and RPA succeeded
       if (needsCorrection && existing?.rpaStatus === 'success') {
         firestoreUpdate.rpaNeedsKiotVietCorrection = true;
+        firestoreUpdate.rpaKiotVietCorrected = false;
       }
 
       // --- XuongPro supplier payment mirror ---

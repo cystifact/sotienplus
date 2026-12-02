@@ -438,9 +438,12 @@ export default function ExpensesPage() {
     if (record.rpaNeedsKiotVietCorrection && !record.rpaKiotVietCorrected) {
       const origAmount = record.rpaOriginalAmount != null ? formatNumber(record.rpaOriginalAmount) : '?';
       const newAmount = formatNumber(record.amount);
-      const tooltip = record.rpaOriginalAmount !== record.amount
+      const dateChanged = record.rpaOriginalDate && record.rpaOriginalDate !== record.date;
+      const tooltip = record.rpaOriginalAmount != null && record.rpaOriginalAmount !== record.amount
         ? `Số tiền đã thay đổi: ${origAmount} → ${newAmount}. Cần sửa phiếu chi trong KiotViet.`
-        : `Thông tin KH đã thay đổi. Cần sửa phiếu chi trong KiotViet.`;
+        : dateChanged
+          ? `Ngày đã thay đổi: ${record.rpaOriginalDate} → ${record.date}. Cần sửa ngày phiếu chi trong KiotViet.`
+          : `Thông tin đã thay đổi. Cần sửa phiếu chi trong KiotViet.`;
       return (
         <Badge
           variant="outline"

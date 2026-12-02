@@ -134,6 +134,7 @@ export interface ExpenseRecord {
   rpaProcessingAt?: FirebaseFirestore.Timestamp;
   rpaOriginalAmount?: number;
   rpaOriginalExpenseTypeName?: string;
+  rpaOriginalDate?: string;
   rpaNeedsKiotVietCorrection?: boolean;
   rpaKiotVietCorrected?: boolean;
   // XuongPro supplier-payment mirror. `xpSyncAction` is the command still owed to XuongPro —

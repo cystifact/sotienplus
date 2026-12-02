@@ -372,6 +372,7 @@ export function useExpenseForm({
         const linked = isLinkedType(row.expenseTypeId) && !!row.xpSupplierId;
         updateMutation.mutate({
           id: editRecord.id,
+          date: state.date,
           expenseTypeId: row.expenseTypeId || undefined,
           expenseTypeName: row.expenseTypeName.trim(),
           amount: row.amount,

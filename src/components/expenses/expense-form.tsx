@@ -141,7 +141,7 @@ export function ExpenseForm({
                         <p>
                           Chi phí này đã được nhập trong KiotViet
                           {origAmount != null ? ` (số tiền: ${formatNumber(origAmount)})` : ''}.
-                          {' '}Nếu thay đổi số tiền hoặc loại chi, hãy nhớ sửa phiếu chi trong KiotViet.
+                          {' '}Nếu thay đổi ngày, số tiền hoặc loại chi, hãy nhớ sửa phiếu chi trong KiotViet.
                         </p>
                       )}
                     </div>
